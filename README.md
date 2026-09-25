@@ -48,7 +48,7 @@ source ──ast──▶ static graph ───────┐
 tests ──sys.monitoring──▶ traces ───┘            + trace_edges (per test)  ──▶ NPMI
 ```
 
-**Static pass** (`parser/`). It produces definitions with ids `module:co_qualname`, and resolves calls through lexical scopes, imports (relative, aliased, re-exported, star), `self`/`cls`/`super()` via a static MRO, and constructors. Those edges are `exact`. `obj.m()` with an unknown receiver becomes a `heuristic` edge to project methods named `m`, but only if there are ≤ 3 of them. So do overrides reachable through `self.m()`.
+**Static pass** (`parser/`). It produces definitions with ids `module:co_qualname`, and resolves calls through lexical scopes, imports (relative, aliased, re-exported, star), `self`/`cls`/`super()` via a static MRO, and constructors. Those edges are `exact`. Property reads count as calls when the receiver's type is known (`self.prop`, `Cls(...).prop`), because the getter runs. `obj.m()` with an unknown receiver becomes a `heuristic` edge to project methods named `m`, but only if there are ≤ 3 of them. So do overrides reachable through `self.m()` or `self.prop`. Property names are never matched on unknown receivers: on apairo that was 3–29 % precise, since `shape`, `name` or `path` are mostly numpy, dict or `Path` attributes.
 
 **Tracer** (`tracing/monitor.py`). One `PY_START` callback:
 - Code outside the project returns `DISABLE`, so it costs nothing after its first call.
@@ -89,12 +89,12 @@ The differences:
 | | |
 |---|---|
 | tracing overhead | pytest time 7.16 s → 7.33 s (≈ +2 %) |
-| graph | 1,727 nodes, 3,283 call edges, 707 traced tests |
+| graph | 1,727 nodes, 3,315 call edges, 707 traced tests |
 | static `exact` precision | 98 % of edges whose caller ran were observed |
-| static `heuristic` precision | 48 % |
-| static recall | 64 % of observed edges predicted statically |
+| static `heuristic` precision | 46 % |
+| static recall | 65 % of observed edges predicted statically |
 
-Most of the missed third is protocol calls with no call syntax: `len(x)` → `__len__`, `x[i]` → `__getitem__`, and property reads. There is also real runtime dispatch, such as loader classes picked from a registry and argparse `set_defaults(func=...)`. The traces supply both.
+Most of the missed third is protocol calls with no call syntax (`len(x)` → `__len__`, `x[i]` → `__getitem__`) and property reads on receivers of unknown type. There is also real runtime dispatch, such as loader classes picked from a registry and argparse `set_defaults(func=...)`. The traces supply both.
 
 ## Limitations (v0.1)
 

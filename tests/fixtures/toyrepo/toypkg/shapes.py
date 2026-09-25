@@ -9,8 +9,12 @@ class Shape:
     def area(self):
         raise NotImplementedError
 
+    @property
+    def label(self):
+        return self.name
+
     def describe(self):
-        return f"{self.name}: {self.area():.2f}"
+        return f"{self.label}: {self.area():.2f}"
 
 
 class Circle(Shape):

@@ -28,6 +28,7 @@ def test_toyrepo_edges(toyrepo: Path):
         ("toypkg.api:build_shapes", "toypkg.shapes:Circle.__init__"): "exact",  # constructor
         ("test_shapes:test_circle_area", "toypkg.shapes:Circle.area"): "exact",  # Circle(1).area()
         ("toypkg.shapes:Shape.describe", "toypkg.shapes:Shape.area"): "exact",  # self.area()
+        ("toypkg.shapes:Shape.describe", "toypkg.shapes:Shape.label"): "exact",  # property read
         ("toypkg.shapes:Shape.describe", "toypkg.shapes:Circle.area"): "heuristic",  # override
         (
             "toypkg.api:describe_all",
@@ -73,6 +74,8 @@ def test_qualnames_match_runtime(toyrepo: Path, imported_toypkg):
         obj = importlib.import_module(node.module)
         for part in node.qualname.split("."):
             obj = getattr(obj, part)
+        if isinstance(obj, property):
+            obj = obj.fget
         runtime = obj.__qualname__ if isinstance(obj, type) else obj.__code__.co_qualname
         assert runtime == node.qualname
         checked += 1
@@ -165,6 +168,47 @@ def test_property_setter_keeps_getter_calls(tmp_path: Path):
     assert calls[("geo:Base.size", "geo:compute")] == "exact"
     assert calls[("geo:Base.size", "geo:log")] == "exact"
     assert (nodes["geo:Base.size"].line_start, nodes["geo:Base.size"].line_end) == (9, 11)
+
+
+def test_property_reads(tmp_path: Path):
+    write(
+        tmp_path,
+        {
+            "geo.py": """
+                import functools
+
+                class Base:
+                    def __init__(self):
+                        self.plain = 0
+
+                    @property
+                    def size(self):
+                        return 1
+
+                    @functools.cached_property
+                    def area(self):
+                        return 2
+
+                    def report(self):
+                        return self.size, self.plain, self.area, self.missing
+
+                class Child(Base):
+                    @property
+                    def area(self):
+                        return 3
+
+                def use(shape):
+                    return Base().size, shape.area, shape.plain, Base.size
+            """,
+        },
+    )
+    _, calls, _ = graph(tmp_path)
+    assert calls[("geo:Base.report", "geo:Base.size")] == "exact"
+    assert calls[("geo:Base.report", "geo:Base.area")] == "exact"  # cached_property
+    assert calls[("geo:Base.report", "geo:Child.area")] == "heuristic"  # override
+    assert calls[("geo:use", "geo:Base.size")] == "exact"  # Base().size
+    assert ("geo:use", "geo:Base.area") not in calls  # unknown receiver: not guessed
+    assert not any(t.endswith(("plain", "missing")) for _, t in calls)
 
 
 def test_syntax_errors_are_reported(tmp_path: Path):
