@@ -13,7 +13,7 @@ from ..store import STATE_DIR, Store
 from ..tracing.runner import default_python, run_pytest
 from .metrics import bootstrap, evaluate
 from .mine import checkout, workspace
-from .retrieval import Retriever
+from .retrieval import SEEDS, Retriever
 from .tasks import REGIMES, Task
 
 STATUS = "bench-status.json"
@@ -131,6 +131,8 @@ def run(
                 )
                 for regime in regimes:
                     query = task.query(regime)
+                    if status.get("traced"):
+                        rows.append(_reach(task.id, regime, retriever, query, gold))
                     for method in methods:
                         if method in _NEEDS_TRACES and not status.get("traced"):
                             continue
@@ -149,6 +151,30 @@ def run(
         finally:
             store.close()
     return rows
+
+
+REACH_TOP = 10
+
+
+def _reach(task_id: str, regime: str, retriever: Retriever, query: str, gold: set[str]) -> dict:
+    """Diagnostic: of the gold units BM25 leaves out of its top 10, how many
+    does each graph reach in one hop from the seeds, among how many candidates?
+    This bounds what any expansion rule over that graph can recover."""
+    lexical = retriever.ranking("bm25", query)
+    top = set(lexical[:REACH_TOP])
+    missed = gold - top
+    graphs = {}
+    for name, neighbours in retriever.graph.neighbourhoods().items():
+        reached = set().union(*(neighbours(s).keys() for s in lexical[:SEEDS])) - top
+        graphs[name] = [len(reached), len(missed & reached)]
+    return {
+        "kind": "reach",
+        "task": task_id,
+        "regime": regime,
+        "missed": len(missed),
+        "pool": len(retriever.corpus) - len(top),
+        "graphs": graphs,
+    }
 
 
 def write_rows(path: Path, rows: list[dict]) -> None:
@@ -187,7 +213,9 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
     regimes = [g for g in REGIMES if any(k[0] == g for k in by)]
     methods = list(dict.fromkeys(r["method"] for r in results))
     for regime in regimes:
-        lines += [f"### Query: {regime}", ""]
+        # Means over the tasks every method answered, so rows are comparable.
+        common = set.intersection(*(set(by[regime, m]) for m in methods if (regime, m) in by))
+        lines += [f"### Query: {regime} ({len(common)} tasks with every method)", ""]
         lines.append("| method | " + " | ".join(COLUMNS) + " |")
         lines.append("|---" * (len(COLUMNS) + 1) + "|")
         for method in methods:
@@ -196,7 +224,7 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
                 continue
             values = []
             for col in COLUMNS:
-                mean, low, high = bootstrap([row[col] for row in cells.values()])
+                mean, low, high = bootstrap([cells[t][col] for t in sorted(common)])
                 values.append(
                     f"{mean:.2f} [{low:.2f}, {high:.2f}]" if col in KEY else f"{mean:.2f}"
                 )
@@ -221,4 +249,30 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
                     )
                 lines.append(f"- {method}: " + "; ".join(parts))
         lines.append("")
+        lines += _reach_table([r for r in rows if r["kind"] == "reach" and r["regime"] == regime])
     return "\n".join(lines)
+
+
+def _reach_table(reach: list[dict]) -> list[str]:
+    if not reach:
+        return []
+    missed = sum(r["missed"] for r in reach)
+    base = missed / max(1, sum(r["pool"] for r in reach))
+    lines = [
+        f"Reach: BM25 leaves {missed} gold units out of its top {REACH_TOP}. One hop from its "
+        f"top {SEEDS} hits, each graph offers new candidates, some of them missed gold "
+        f"(a random draw hits {base:.2%}):",
+        "",
+        "| graph | new candidates / task | missed gold reached | hit rate | lift over random |",
+        "|---|---|---|---|---|",
+    ]
+    for name in reach[0]["graphs"]:
+        candidates = sum(r["graphs"][name][0] for r in reach)
+        hits = sum(r["graphs"][name][1] for r in reach)
+        rate = hits / candidates if candidates else 0.0
+        lift = f"×{rate / base:.1f}" if base else "n/a"
+        lines.append(
+            f"| {name} | {candidates / len(reach):.1f} | {hits} ({hits / max(1, missed):.0%}) "
+            f"| {rate:.1%} | {lift} |"
+        )
+    return [*lines, ""]

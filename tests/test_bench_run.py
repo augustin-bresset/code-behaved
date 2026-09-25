@@ -28,19 +28,24 @@ def test_prepare_run_report(history: Path, tmp_path: Path):
     assert task["gold"] == 2 and task["gold_executed"] == 0.5 and task["unreachable"] == 0
     results = [r for r in rows if r["kind"] == "result"]
     assert len(results) == len(REGIMES) * len(Retriever.METHODS)
+    reach = [r for r in rows if r["kind"] == "reach"]
+    assert len(reach) == len(REGIMES)
+    assert set(reach[0]["graphs"]) == {"static", "observed", "npmi", "npmi top5"}
     assert all(set(r["gold_ranks"]) == {"pkg.core:Store", "pkg.core:parse"} for r in results)
 
     text = report(rows)
     assert "**1 tasks**" in text and "### Query: masked" in text
     assert "- bm25+npmi:" in text  # paired against bm25
+    assert "| npmi top5 |" in text  # reach diagnostic
 
 
 def test_untraced_workspaces_skip_dynamic_methods(history: Path, tmp_path: Path):
     workdir = tmp_path / "work"
     tasks, _ = mine(history, workdir)
     prepare(tasks, workdir, trace=False, echo=quiet)
-    methods = {r["method"] for r in run(tasks, workdir) if r["kind"] == "result"}
-    assert methods == {"grep", "bm25", "bm25+static"}
+    rows = run(tasks, workdir)
+    assert {r["method"] for r in rows if r["kind"] == "result"} == {"grep", "bm25", "bm25+static"}
+    assert not [r for r in rows if r["kind"] == "reach"]
 
 
 def test_cli(history: Path, tmp_path: Path):

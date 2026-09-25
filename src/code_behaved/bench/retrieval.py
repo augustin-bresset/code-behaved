@@ -133,6 +133,21 @@ class UnitGraph:
             self._cooccurring[uid] = found
         return self._cooccurring[uid]
 
+    def neighbourhoods(self) -> dict[str, Callable[[str], dict[str, float]]]:
+        """Every graph by name, including co-occurrence cut to the 5 best
+        partners, whose size is comparable to the call graphs'."""
+
+        def npmi_top5(uid: str) -> dict[str, float]:
+            best = sorted(self.cooccurring_of(uid).items(), key=lambda kv: (-kv[1], kv[0]))
+            return dict(best[:5])
+
+        return {
+            "static": self.static_of,
+            "observed": self.observed_of,
+            "npmi": self.cooccurring_of,
+            "npmi top5": npmi_top5,
+        }
+
 
 # --------------------------------------------------------------------- methods
 
