@@ -1,0 +1,237 @@
+"""Read-side of the graph: symbol lookup, call trees, paths, tests, stats.
+
+Every function returns plain dicts/lists so the CLI can print them or dump
+them as JSON unchanged.
+"""
+
+from __future__ import annotations
+
+import heapq
+import sqlite3
+
+from .schema import Resolution, resolution_of
+from .store import Store
+
+# Path cost per edge kind: observed edges are cheapest, name guesses dearest.
+_COST = {
+    Resolution.TRACE_CONFIRMED: 1.0,
+    Resolution.DYNAMIC: 1.0,
+    Resolution.EXACT: 2.0,
+    Resolution.HEURISTIC: 4.0,
+}
+
+
+class SymbolNotFound(LookupError):
+    pass
+
+
+class AmbiguousSymbol(LookupError):
+    def __init__(self, query: str, candidates: list[str]) -> None:
+        super().__init__(f"{query!r} matches {len(candidates)} symbols")
+        self.candidates = candidates
+
+
+def resolve_symbol(store: Store, query: str) -> str:
+    """Full id, ``module:qualname`` suffix, ``Class.method`` suffix, bare name
+    or module name. The first non-empty tier wins; ties raise."""
+    c = store.conn
+    if c.execute("SELECT 1 FROM nodes WHERE id = ?", (query,)).fetchone():
+        return query
+    if ":" in query:
+        tiers = ["SELECT id FROM nodes WHERE substr(id, -length(:q) - 1) = '.' || :q"]
+    else:
+        tiers = [
+            "SELECT id FROM nodes WHERE qualname = :q",
+            "SELECT id FROM nodes WHERE substr(qualname, -length(:q) - 1) = '.' || :q",
+            "SELECT id FROM nodes WHERE type = 'module' "
+            "AND (module = :q OR substr(module, -length(:q) - 1) = '.' || :q)",
+        ]
+    for sql in tiers:
+        found = sorted(r[0] for r in c.execute(sql, {"q": query}))
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise AmbiguousSymbol(query, found)
+    raise SymbolNotFound(f"no symbol matches {query!r}")
+
+
+def describe_node(store: Store, nid: str) -> dict:
+    row = store.node(nid)
+    if row is None:
+        return {"id": nid}
+    return {
+        "id": nid,
+        "type": row["type"],
+        "file": row["file"],
+        "line": row["line_start"],
+        "signature": row["signature"] or "",
+        "dynamic_only": bool(row["dynamic_only"]),
+    }
+
+
+def edge_info(row: sqlite3.Row) -> dict:
+    return {
+        "resolution": resolution_of(row["static_resolution"], row["dyn_count"]).value,
+        "calls": row["dyn_count"],
+        "tests": row["workload_count"],
+        "p": row["p_transition"],
+    }
+
+
+def _neighbours(store: Store, nid: str, direction: str, only: str | None) -> list[sqlite3.Row]:
+    this, other = ("target", "source") if direction == "callers" else ("source", "target")
+    where = {
+        None: "",
+        "static": "AND static_resolution IS NOT NULL",
+        "dynamic": "AND dyn_count > 0",
+    }[only]
+    return store.conn.execute(
+        f"""SELECT {other} AS other, static_resolution, dyn_count, workload_count, p_transition
+            FROM edges WHERE {this} = ? AND type = 'calls' {where}
+            ORDER BY dyn_count DESC, static_resolution IS NULL, static_resolution, {other}""",
+        (nid,),
+    ).fetchall()
+
+
+def call_tree(
+    store: Store,
+    nid: str,
+    direction: str = "callers",
+    depth: int = 1,
+    only: str | None = None,
+    limit: int = 25,
+) -> dict:
+    """Callers or callees of ``nid`` up to ``depth`` levels, as a nested dict.
+    A node already expanded elsewhere in the tree is marked ``repeated``."""
+    expanded: set[str] = set()
+
+    def expand(current: str, level: int) -> dict:
+        node = describe_node(store, current)
+        if level >= depth:
+            return node
+        if current in expanded:
+            node["repeated"] = True
+            return node
+        expanded.add(current)
+        rows = _neighbours(store, current, direction, only)
+        children = []
+        for row in rows[:limit]:
+            child = expand(row["other"], level + 1)
+            child["edge"] = edge_info(row)
+            children.append(child)
+        node["children"] = children
+        if len(rows) > limit:
+            node["truncated"] = len(rows) - limit
+        return node
+
+    return expand(nid, 0)
+
+
+def shortest_path(
+    store: Store, start: str, goal: str, *, observed_only: bool = False
+) -> list[dict]:
+    """Cheapest call chain from ``start`` to ``goal`` (Dijkstra); [] if none."""
+    best = {start: 0.0}
+    previous: dict[str, tuple[str, dict]] = {}
+    queue = [(0.0, start)]
+    while queue:
+        cost, current = heapq.heappop(queue)
+        if current == goal:
+            break
+        if cost > best.get(current, float("inf")):
+            continue
+        for row in _neighbours(store, current, "callees", "dynamic" if observed_only else None):
+            edge = edge_info(row)
+            step = cost + _COST[Resolution(edge["resolution"])]
+            if step < best.get(row["other"], float("inf")):
+                best[row["other"]] = step
+                previous[row["other"]] = (current, edge)
+                heapq.heappush(queue, (step, row["other"]))
+    if goal not in best:
+        return []
+    chain = [describe_node(store, goal)]
+    node = goal
+    while node != start:
+        node, edge = previous[node]
+        chain[-1]["edge"] = edge
+        chain.append(describe_node(store, node))
+    chain.reverse()
+    return chain
+
+
+def tests_for(store: Store, nid: str) -> list[dict]:
+    """Tests whose trace contains ``nid``, with the calls it received there."""
+    rows = store.conn.execute(
+        """SELECT t.name AS test,
+                  COALESCE(SUM(CASE WHEN te.target = :n THEN te.count END), 0) AS calls
+           FROM trace_edges te JOIN traces t ON t.id = te.trace_id
+           WHERE te.target = :n OR te.source = :n
+           GROUP BY t.id ORDER BY calls DESC, t.name""",
+        {"n": nid},
+    )
+    return [{"test": r["test"], "calls": r["calls"]} for r in rows]
+
+
+def stats(store: Store) -> dict:
+    c = store.conn
+
+    def scalar(sql: str) -> int:
+        return c.execute(sql).fetchone()[0] or 0
+
+    by_type = {
+        r[0]: r[1]
+        for r in c.execute("SELECT type, COUNT(*) FROM nodes WHERE dynamic_only = 0 GROUP BY type")
+    }
+    executed = "(SELECT source FROM dyn_edges UNION SELECT target FROM dyn_edges)"
+    static_ran = {
+        r[0]: {"edges": r[1], "confirmed": r[2]}
+        for r in c.execute(
+            f"""SELECT static_resolution, COUNT(*), SUM(dyn_count > 0) FROM edges
+                WHERE type = 'calls' AND static_resolution IS NOT NULL
+                  AND source IN {executed}
+                GROUP BY static_resolution"""
+        )
+    }
+    confirmed = scalar(
+        "SELECT COUNT(*) FROM edges WHERE type='calls' AND dyn_count > 0 "
+        "AND static_resolution IS NOT NULL"
+    )
+    dynamic = scalar(
+        "SELECT COUNT(*) FROM edges WHERE type='calls' AND dyn_count > 0 "
+        "AND static_resolution IS NULL"
+    )
+    callables = scalar(
+        "SELECT COUNT(*) FROM nodes WHERE type IN ('function','method') AND dynamic_only = 0"
+    )
+    callables_run = scalar(
+        f"SELECT COUNT(*) FROM nodes WHERE type IN ('function','method') AND dynamic_only = 0 "
+        f"AND id IN {executed}"
+    )
+    return {
+        "nodes": by_type,
+        "dynamic_only_nodes": scalar("SELECT COUNT(*) FROM nodes WHERE dynamic_only = 1"),
+        "edges": {r[0]: r[1] for r in c.execute("SELECT type, COUNT(*) FROM edges GROUP BY type")},
+        "calls": {
+            "exact": scalar(
+                "SELECT COUNT(*) FROM edges WHERE type='calls' AND static_resolution='exact'"
+            ),
+            "heuristic": scalar(
+                "SELECT COUNT(*) FROM edges WHERE type='calls' AND static_resolution='heuristic'"
+            ),
+            "trace_confirmed": confirmed,
+            "dynamic": dynamic,
+        },
+        "traces": scalar("SELECT COUNT(*) FROM traces"),
+        # Of the static edges whose caller ran, how many were observed.
+        "static_precision": {
+            res: {**v, "rate": v["confirmed"] / v["edges"] if v["edges"] else None}
+            for res, v in static_ran.items()
+        },
+        # Of the edges observed at runtime, how many static analysis predicted.
+        "static_recall": confirmed / (confirmed + dynamic) if confirmed + dynamic else None,
+        "coverage": {
+            "callables": callables,
+            "executed": callables_run,
+            "rate": callables_run / callables if callables else None,
+        },
+    }
