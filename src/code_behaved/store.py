@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS dyn_nodes(
 CREATE TABLE IF NOT EXISTS dyn_edges(
     source TEXT NOT NULL, target TEXT NOT NULL, count INTEGER NOT NULL,
     PRIMARY KEY(source, target));
-CREATE TABLE IF NOT EXISTS traces(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS traces(
+    id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, outcome TEXT);
 -- The largest table by far (a test suite of 1,300 tests: ~500k rows); without
 -- rowid the primary key is the table, and lookups by node are rare enough
 -- (the `tests` query) to scan.
@@ -75,6 +76,9 @@ class Store:
         conn = sqlite3.connect(path)
         conn.row_factory = sqlite3.Row
         conn.executescript(_SCHEMA)
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(traces)")}
+        if "outcome" not in columns:  # indexes made before outcomes were recorded
+            conn.execute("ALTER TABLE traces ADD COLUMN outcome TEXT")
         return cls(repo, conn)
 
     @classmethod
@@ -124,6 +128,7 @@ class Store:
         dyn_edges: dict[tuple[str, str], int],
         trace_edges: dict[tuple[str, str, str], int],
         *,
+        outcomes: dict[str, str] | None = None,
         append: bool = False,
     ) -> None:
         """``dyn_nodes``: id -> (name, module, qualname, file, line);
@@ -144,6 +149,10 @@ class Store:
             self.conn.executemany(
                 "INSERT OR IGNORE INTO traces(name) VALUES (?)",
                 [(name,) for name in {k[0] for k in trace_edges}],
+            )
+            self.conn.executemany(
+                "UPDATE traces SET outcome = ? WHERE name = ?",
+                [(outcome, name) for name, outcome in (outcomes or {}).items()],
             )
             ids = {r["name"]: r["id"] for r in self.conn.execute("SELECT id, name FROM traces")}
             self.conn.executemany(

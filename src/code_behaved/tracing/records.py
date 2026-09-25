@@ -53,6 +53,12 @@ class CallRecord:
         return dict.fromkeys(self.workloads, 1)
 
 
+def outcomes_path(trace: Path) -> Path:
+    """Test outcomes of a traced run (nodeid -> passed/failed/skipped), kept
+    beside the trace so the trace itself stays in the cgr format."""
+    return trace.with_suffix(".outcomes.json")
+
+
 def write_trace(path: Path, header: TraceHeader, records: Iterable[CallRecord]) -> int:
     n = 0
     with path.open("w", encoding="utf-8") as fh:

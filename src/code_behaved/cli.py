@@ -180,7 +180,8 @@ def tests(store: Store, symbol: str):
     def render() -> None:
         click.echo(f"{nid} is reached by {len(found)} test{'s' if len(found) != 1 else ''}")
         for t in found:
-            click.echo(f"  ×{t['calls']:<5} {t['test']}")
+            failed = "  FAILED" if t["outcome"] == "failed" else ""
+            click.echo(f"  ×{t['calls']:<5} {t['test']}{failed}")
 
     return {"id": nid, "tests": found}, render
 

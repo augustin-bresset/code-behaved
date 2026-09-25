@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..graph import build
 from ..store import STATE_DIR, Store
+from ..tracing.records import outcomes_path
 from ..tracing.runner import default_python, run_pytest
 from .fusion import Sample, cross_validate
 from .history import ancestors, unit_history
@@ -65,6 +66,7 @@ def _prepare_workspace(
             )
             if not keep_trace:  # ingested; the raw file can weigh more than the index
                 out.unlink()
+                outcomes_path(out).unlink(missing_ok=True)
     status["seconds"] = round(time.monotonic() - started, 1)
     _status_path(ws).write_text(json.dumps(status, indent=2))
     return status

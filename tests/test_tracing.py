@@ -115,3 +115,30 @@ def test_pytest_plugin_trace(traced_repo: Path):
     assert found[("dispatch", "double")].workloads == ("tests/test_pipeline.py::test_run_double",)
     assert ("top_two", "weight") in found
     assert ("test_counter", "make_counter.<locals>.increment") in found
+
+
+def test_outcomes_are_recorded_and_stored(toyrepo: Path):
+    import sys
+
+    from code_behaved.graph import build
+    from code_behaved.store import Store
+    from code_behaved.tracing.records import outcomes_path
+    from code_behaved.tracing.runner import run_pytest
+
+    (toyrepo / "tests" / "test_broken.py").write_text(
+        "from toypkg.helpers import scale\n\n"
+        "def test_broken():\n    assert scale(1) == 3\n\n"
+        "import pytest\n\n@pytest.mark.skip\ndef test_skipped():\n    pass\n"
+    )
+    build.index(toyrepo)
+    out = toyrepo / ".code-behaved" / "trace.jsonl"
+    assert run_pytest(toyrepo, out, sys.executable, ("-q", "-p", "no:cacheprovider")) == 1
+    outcomes = json.loads(outcomes_path(out).read_text())
+    assert outcomes["tests/test_broken.py::test_broken"] == "failed"
+    assert outcomes["tests/test_broken.py::test_skipped"] == "skipped"
+    assert outcomes["tests/test_misc.py::test_dispatch"] == "passed"
+    build.ingest(toyrepo, out)
+    store = Store.open(toyrepo)
+    stored = dict(store.conn.execute("SELECT name, outcome FROM traces"))
+    store.close()
+    assert stored["tests/test_broken.py::test_broken"] == "failed"

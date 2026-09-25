@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,7 +11,7 @@ from ..parser.calls import build_static_graph
 from ..parser.modules import module_name
 from ..schema import EdgeType, node_id, normalize_qualname
 from ..store import Store
-from ..tracing.records import FramePoint, read_trace
+from ..tracing.records import FramePoint, outcomes_path, read_trace
 
 
 @dataclass
@@ -83,7 +84,11 @@ def ingest(repo: Path, trace_path: Path, *, append: bool = False) -> IngestRepor
             for workload, n in record.per_workload().items():
                 trace_edges[workload, source, target] += n
 
-        store.replace_dynamic(dyn_nodes, dict(dyn_edges), dict(trace_edges), append=append)
+        sidecar = outcomes_path(trace_path)
+        outcomes = json.loads(sidecar.read_text()) if sidecar.exists() else None
+        store.replace_dynamic(
+            dyn_nodes, dict(dyn_edges), dict(trace_edges), outcomes=outcomes, append=append
+        )
         store.merge_dynamic()
         report.traces = store.conn.execute("SELECT COUNT(*) FROM traces").fetchone()[0]
         report.edges = len(dyn_edges)

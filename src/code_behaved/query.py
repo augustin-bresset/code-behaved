@@ -162,14 +162,14 @@ def shortest_path(
 def tests_for(store: Store, nid: str) -> list[dict]:
     """Tests whose trace contains ``nid``, with the calls it received there."""
     rows = store.conn.execute(
-        """SELECT t.name AS test,
+        """SELECT t.name AS test, t.outcome AS outcome,
                   COALESCE(SUM(CASE WHEN te.target = :n THEN te.count END), 0) AS calls
            FROM trace_edges te JOIN traces t ON t.id = te.trace_id
            WHERE te.target = :n OR te.source = :n
            GROUP BY t.id ORDER BY calls DESC, t.name""",
         {"n": nid},
     )
-    return [{"test": r["test"], "calls": r["calls"]} for r in rows]
+    return [{"test": r["test"], "calls": r["calls"], "outcome": r["outcome"]} for r in rows]
 
 
 def stats(store: Store) -> dict:

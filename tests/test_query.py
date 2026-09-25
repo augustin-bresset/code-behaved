@@ -52,7 +52,7 @@ def test_shortest_path(store: Store):
 
 def test_tests_for(store: Store):
     assert query.tests_for(store, "toypkg.registry:double") == [
-        {"test": "tests/test_pipeline.py::test_run_double", "calls": 3}
+        {"test": "tests/test_pipeline.py::test_run_double", "calls": 3, "outcome": "passed"}
     ]
 
 
