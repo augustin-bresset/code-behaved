@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 from code_behaved.graph import build
@@ -10,6 +11,44 @@ def edge(store: Store, source: str, target: str):
         "SELECT * FROM edges WHERE source = ? AND target = ? AND type = 'calls'",
         (source, target),
     ).fetchone()
+
+
+def test_static_and_dynamic_merge(store: Store):
+    dispatch = edge(store, "toypkg.registry:dispatch", "toypkg.registry:double")
+    assert dispatch["static_resolution"] is None and dispatch["dyn_count"] == 3
+    confirmed = edge(store, "toypkg.helpers:normalize", "toypkg.helpers:scale")
+    assert confirmed["static_resolution"] == "exact" and confirmed["workload_count"] == 3
+    virtual = edge(store, "toypkg.shapes:Shape.describe", "toypkg.shapes:Shape.area")
+    assert virtual["dyn_count"] == 0
+    assert store.conn.execute("SELECT COUNT(*) FROM nodes WHERE dynamic_only").fetchone()[0] == 0
+
+
+def copy_traced(traced_repo: Path, tmp_path: Path) -> Path:
+    repo = tmp_path / "copy"
+    shutil.copytree(traced_repo, repo, symlinks=True)
+    return repo
+
+
+def test_ingest_is_idempotent_and_can_append(traced_repo: Path, tmp_path: Path):
+    repo = copy_traced(traced_repo, tmp_path)
+    trace = traced_repo / ".code-behaved" / "trace.jsonl"  # paths point at traced_repo
+    build.ingest(repo, trace)
+    build.ingest(repo, trace)
+    s = Store.open(repo)
+    assert edge(s, "toypkg.registry:dispatch", "toypkg.registry:double")["dyn_count"] == 3
+    s.close()
+    build.ingest(repo, trace, append=True)
+    s = Store.open(repo)
+    assert edge(s, "toypkg.registry:dispatch", "toypkg.registry:double")["dyn_count"] == 6
+    s.close()
+
+
+def test_reindex_keeps_traces(traced_repo: Path, tmp_path: Path):
+    repo = copy_traced(traced_repo, tmp_path)
+    build.index(repo)
+    s = Store.open(repo)
+    assert edge(s, "toypkg.registry:dispatch", "toypkg.registry:double")["dyn_count"] == 3
+    s.close()
 
 
 def test_ingest_native_cgr_trace(toyrepo: Path, tmp_path: Path):

@@ -107,3 +107,11 @@ def test_records_roundtrip(tmp_path: Path):
     assert read[1].per_workload() == {"t1": 1}
     first = json.loads(path.read_text().splitlines()[1])
     assert set(first) >= {"kind", "caller", "callee", "count", "workloads", "receiver_types"}
+
+
+def test_pytest_plugin_trace(traced_repo: Path):
+    header, records = read_trace(traced_repo / ".code-behaved" / "trace.jsonl")
+    found = {(r.caller.qualname, r.callee.qualname): r for r in records}
+    assert found[("dispatch", "double")].workloads == ("tests/test_pipeline.py::test_run_double",)
+    assert ("top_two", "weight") in found
+    assert ("test_counter", "make_counter.<locals>.increment") in found
