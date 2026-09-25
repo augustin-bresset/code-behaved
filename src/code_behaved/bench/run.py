@@ -92,7 +92,7 @@ def prepare(
 
 # ---------------------------------------------------------------------- run
 
-_NEEDS_TRACES = {"bm25+observed", "bm25+npmi"}
+_NEEDS_TRACES = {"bm25+observed", "bm25+npmi", "bm25+fusion-behavior", "bm25+fusion-all"}
 
 
 def run(

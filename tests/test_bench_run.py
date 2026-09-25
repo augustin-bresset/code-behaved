@@ -53,7 +53,12 @@ def test_untraced_workspaces_skip_dynamic_methods(history: Path, tmp_path: Path)
     tasks, _ = mine(history, workdir)
     prepare(tasks, workdir, trace=False, echo=quiet)
     rows = run(tasks, workdir)
-    assert {r["method"] for r in rows if r["kind"] == "result"} == {"grep", "bm25", "bm25+static"}
+    assert {r["method"] for r in rows if r["kind"] == "result"} == {
+        "grep",
+        "bm25",
+        "bm25+static",
+        "bm25+fusion-structure",  # structure needs no traces
+    }
     assert not [r for r in rows if r["kind"] == "reach"]
 
 

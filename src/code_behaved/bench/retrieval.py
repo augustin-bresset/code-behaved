@@ -10,6 +10,7 @@ from pathlib import Path
 from ..graph.behavioral import TraceIndex
 from ..store import Store
 from .corpus import Corpus
+from .fusion import GRAPHS, VARIANTS, Votes, fuse, normalise, votes
 from .history import cochange_graph, unit_keys
 from .text import tokenize
 
@@ -228,7 +229,7 @@ class UnitGraph:
 class Retriever:
     """Every method, over one indexed (and possibly traced) workspace."""
 
-    METHODS = ("grep", "bm25", "bm25+static", "bm25+observed", "bm25+npmi")
+    METHODS = ("grep", "bm25", "bm25+static", "bm25+observed", "bm25+npmi", *VARIANTS)
 
     def __init__(
         self, root: Path, store: Store, cochange: dict[str, dict[str, float]] | None = None
@@ -247,6 +248,9 @@ class Retriever:
         if method == "grep":
             return grep_scores(self.corpus, tokens)
         lexical = self.bm25.scores(tokens)
+        if method in VARIANTS:
+            base, received = self.fusion_inputs(query, VARIANTS[method])
+            return fuse(base, received, dict.fromkeys(GRAPHS, 1.0))
         neighbours = {
             "bm25": None,
             "bm25+static": self.graph.static_of,
@@ -256,6 +260,14 @@ class Retriever:
         if method not in neighbours:
             raise ValueError(f"unknown method {method!r} (expected one of {self.METHODS})")
         return lexical if neighbours[method] is None else expand(lexical, neighbours[method])
+
+    def fusion_inputs(
+        self, query: str, graphs: tuple[str, ...] = GRAPHS
+    ) -> tuple[dict[str, float], Votes]:
+        """Normalised lexical scores and every graph's votes, for fusing
+        with any weights (the cross-validated method learns them)."""
+        base = normalise(self.bm25.scores(tokenize(query)))
+        return base, votes(base, self.graph.neighbourhoods(), graphs)
 
     def ranking(self, method: str, query: str) -> list[str]:
         return rank(self.corpus, self.scores(method, query))
