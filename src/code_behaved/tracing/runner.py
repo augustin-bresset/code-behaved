@@ -25,7 +25,14 @@ def default_python(repo: Path) -> str:
     return sys.executable
 
 
-def run_pytest(repo: Path, out: Path, python: str | None = None, args: tuple[str, ...] = ()) -> int:
+def run_pytest(
+    repo: Path,
+    out: Path,
+    python: str | None = None,
+    args: tuple[str, ...] = (),
+    log: Path | None = None,
+) -> int:
+    """Run pytest under the tracer; its output goes to ``log`` when given."""
     repo = repo.resolve()
     state = repo / STATE_DIR
     runtime = state / "runtime"
@@ -53,4 +60,9 @@ def run_pytest(repo: Path, out: Path, python: str | None = None, args: tuple[str
         "-p",
         "code_behaved.tracing.pytest_plugin",
     ]
-    return subprocess.call([*cmd, *args], cwd=repo, env=env)
+    if log is None:
+        return subprocess.call([*cmd, *args], cwd=repo, env=env)
+    with log.open("w") as fh:
+        return subprocess.call(
+            [*cmd, *args], cwd=repo, env=env, stdout=fh, stderr=subprocess.STDOUT
+        )
