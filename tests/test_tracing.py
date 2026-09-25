@@ -1,0 +1,109 @@
+import importlib
+import json
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from code_behaved.tracing.monitor import Collector
+from code_behaved.tracing.records import (
+    CallRecord,
+    FramePoint,
+    TraceHeader,
+    read_trace,
+    write_trace,
+)
+
+SNIPPET = """
+import heapq
+
+def weight(x):
+    return abs(x)
+
+def helper(x):
+    return x + 1
+
+def ranked(xs):
+    return heapq.nsmallest(2, xs, key=weight)
+
+def via_lambda(xs):
+    return list(map(lambda x: helper(x), xs))
+
+def gen(xs):
+    return sum(helper(x) for x in xs)
+
+class Box:
+    def open(self):
+        return self._inner()
+
+    def _inner(self):
+        return helper(0)
+"""
+
+
+@pytest.fixture
+def snippet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "snippet_mod.py").write_text(textwrap.dedent(SNIPPET))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = importlib.import_module("snippet_mod")
+    yield tmp_path, module
+    del sys.modules["snippet_mod"]
+
+
+def pairs(collector: Collector) -> dict[tuple[str, str], CallRecord]:
+    return {(r.caller.qualname, r.callee.qualname): r for r in collector.records()}
+
+
+def run_snippet(module) -> None:
+    module.ranked([3, -1, 2])
+    module.via_lambda([1, 2])
+    module.gen([1, 2, 3])
+    module.Box().open()
+
+
+def test_collector_edges(snippet):
+    root, module = snippet
+    with Collector(root) as collector:
+        collector.set_workload("w1")
+        run_snippet(module)
+        collector.set_workload(None)
+        module.helper(1)
+    found = pairs(collector)
+    # calls from a stdlib frame are attributed to the project caller
+    assert ("ranked", "weight") in found
+    # lambda and genexpr frames are skipped, not recorded
+    assert found[("via_lambda", "helper")].count == 2
+    assert found[("gen", "helper")].count == 3
+    assert ("Box.open", "Box._inner") in found
+    assert not any("<" in callee for _, callee in found)
+    # the test module itself is out of scope, so direct calls have no caller
+    assert ("test_collector_edges", "ranked") not in found
+    assert found[("gen", "helper")].workload_counts == {"w1": 3}
+
+
+def test_collector_can_restart(snippet):
+    root, module = snippet
+    with Collector(root) as first:
+        module.gen([1])
+    with Collector(root) as second:  # code disabled by `first` must report again
+        module.gen([1])
+    assert ("gen", "helper") in pairs(first)
+    assert ("gen", "helper") in pairs(second)
+
+
+def test_records_roundtrip(tmp_path: Path):
+    a, b = FramePoint("/r/a.py", "f", 1), FramePoint("/r/a.py", "g", 5)
+    records = [
+        CallRecord(a, b, 3, ("t1", "t2"), workload_counts={"t1": 1, "t2": 2}),
+        CallRecord(b, a, 1, ("t1",)),  # cgr-style: no per-workload counts
+    ]
+    path = tmp_path / "trace.jsonl"
+    write_trace(path, TraceHeader(repo_root="/r"), records)
+    header, read = read_trace(path)
+    read = list(read)
+    assert header.repo_root == "/r" and header.tracer == "code-behaved"
+    assert read[0].per_workload() == {"t1": 1, "t2": 2}
+    assert read[1].per_workload() == {"t1": 1}
+    first = json.loads(path.read_text().splitlines()[1])
+    assert set(first) >= {"kind", "caller", "callee", "count", "workloads", "receiver_types"}
