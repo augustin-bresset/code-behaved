@@ -47,34 +47,66 @@ def index(repo: Path) -> IndexReport:
     )
 
 
-def ingest(repo: Path, trace_path: Path, *, append: bool = False) -> IngestReport:
-    """Map every traced frame onto a graph node and store the observations.
+class FrameMapper:
+    """Maps runtime frames onto graph node ids: (file -> module, normalized
+    co_qualname). Paths are re-anchored from the trace header's ``repo_root``,
+    so a trace recorded in a container or another checkout still lands on this
+    repository's nodes. Frames with no static node are collected in
+    ``dyn_nodes``; unmappable ones are counted in ``skipped``."""
 
-    Frames are matched by (file -> module, normalized co_qualname). Paths are
-    re-anchored from the trace header's ``repo_root``, so a trace recorded in a
-    container or another checkout still lands on this repository's nodes.
-    """
+    def __init__(self, repo: Path, store: Store, repo_root: str = "") -> None:
+        self.repo = repo
+        self.anchors = [Path(repo_root)] if repo_root else []
+        if repo not in self.anchors:
+            self.anchors.append(repo)
+        self.files = store.file_modules()
+        self.dyn_nodes: dict[str, tuple[str, str, str, str, int]] = {}
+        self.skipped: Counter = Counter()
+        self._cache: dict[FramePoint, str | None] = {}
+
+    def __call__(self, point: FramePoint) -> str | None:
+        if point not in self._cache:
+            self._cache[point] = self._map(point)
+        return self._cache[point]
+
+    def _map(self, point: FramePoint) -> str | None:
+        path = Path(point.path)
+        rel = None
+        for anchor in self.anchors:
+            try:
+                rel = path.relative_to(anchor).as_posix()
+                break
+            except ValueError:
+                continue
+        if rel is None:
+            self.skipped["outside repository"] += 1
+            return None
+        module = self.files.get(rel)
+        if module is None:
+            local = self.repo / rel
+            if not local.exists():
+                self.skipped["file not in repository"] += 1
+                return None
+            module = module_name(local)
+        qualname = normalize_qualname(point.qualname)
+        nid = node_id(module, qualname)
+        if nid not in self.dyn_nodes:
+            name = qualname.rpartition(".")[2] if qualname else module.rpartition(".")[2]
+            self.dyn_nodes[nid] = (name, module, qualname, rel, point.line)
+        return nid
+
+
+def ingest(repo: Path, trace_path: Path, *, append: bool = False) -> IngestReport:
+    """Map every traced frame onto a graph node and store the observations."""
     repo = repo.resolve()
     store = Store.open(repo)
     report = IngestReport()
     try:
         header, records = read_trace(trace_path)
-        anchors = [Path(header.repo_root)] if header.repo_root else []
-        if repo not in anchors:
-            anchors.append(repo)
-        files = store.file_modules()
+        resolve = FrameMapper(repo, store, header.repo_root)
         known = {r["id"] for r in store.conn.execute("SELECT id FROM nodes")}
-
-        dyn_nodes: dict[str, tuple[str, str, str, str, int]] = {}
         dyn_edges: Counter = Counter()
         trace_edges: Counter = Counter()
-        cache: dict[FramePoint, str | None] = {}
-
-        def resolve(point: FramePoint) -> str | None:
-            if point not in cache:
-                cache[point] = _frame_node(point, repo, anchors, files, dyn_nodes, report)
-            return cache[point]
-
         for record in records:
             report.records += 1
             source, target = resolve(record.caller), resolve(record.callee)
@@ -87,46 +119,13 @@ def ingest(repo: Path, trace_path: Path, *, append: bool = False) -> IngestRepor
         sidecar = outcomes_path(trace_path)
         outcomes = json.loads(sidecar.read_text()) if sidecar.exists() else None
         store.replace_dynamic(
-            dyn_nodes, dict(dyn_edges), dict(trace_edges), outcomes=outcomes, append=append
+            resolve.dyn_nodes, dict(dyn_edges), dict(trace_edges), outcomes=outcomes, append=append
         )
         store.merge_dynamic()
         report.traces = store.conn.execute("SELECT COUNT(*) FROM traces").fetchone()[0]
         report.edges = len(dyn_edges)
-        report.dynamic_only = sorted(n for n in dyn_nodes if n not in known)
+        report.skipped = resolve.skipped
+        report.dynamic_only = sorted(n for n in resolve.dyn_nodes if n not in known)
     finally:
         store.close()
     return report
-
-
-def _frame_node(
-    point: FramePoint,
-    repo: Path,
-    anchors: list[Path],
-    files: dict[str, str],
-    dyn_nodes: dict[str, tuple[str, str, str, str, int]],
-    report: IngestReport,
-) -> str | None:
-    path = Path(point.path)
-    rel = None
-    for anchor in anchors:
-        try:
-            rel = path.relative_to(anchor).as_posix()
-            break
-        except ValueError:
-            continue
-    if rel is None:
-        report.skipped["outside repository"] += 1
-        return None
-    module = files.get(rel)
-    if module is None:
-        local = repo / rel
-        if not local.exists():
-            report.skipped["file not in repository"] += 1
-            return None
-        module = module_name(local)
-    qualname = normalize_qualname(point.qualname)
-    nid = node_id(module, qualname)
-    if nid not in dyn_nodes:
-        name = qualname.rpartition(".")[2] if qualname else module.rpartition(".")[2]
-        dyn_nodes[nid] = (name, module, qualname, rel, point.line)
-    return nid
