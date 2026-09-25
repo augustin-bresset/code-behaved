@@ -1,5 +1,5 @@
 **60 tasks** · gold units per task: mean 1.9 · raw message names a gold unit: 17% · traced: 100% · gold units executed by the tests: 85% · unreachable gold units: 0
-**Failing-test regime**: the fix's tests fail on the base code for 40 of 60 tasks; those failing tests run 85% of the gold units. Its sections pair methods against sbfl, the classic spectrum-based fault localization.
+**Failing-test regime**: the fix's tests fail on the base code for 40 of 60 tasks; those failing tests run 85% of the gold units. Its sections pair methods against sbfl, the classic spectrum-based fault localization. 3 of them crash inside project code: their traceback-only sections (+stack) pair methods against bm25.
 
 
 ### Query: title (60 tasks with every method)
@@ -190,4 +190,46 @@ Paired against sbfl (Δ mean [95% CI], wins/ties/losses):
 - fusion+sbfl: mrr +0.251 [+0.135, +0.370] 29/5/6; recall@8ktok +0.191 [+0.055, +0.341] 13/23/4
 - sbfl+graphs: mrr +0.012 [-0.053, +0.076] 18/6/16; recall@8ktok -0.006 [-0.086, +0.075] 3/35/2
 - bm25+sbfl+graphs: mrr +0.269 [+0.130, +0.404] 28/5/7; recall@8ktok +0.203 [+0.061, +0.357] 13/23/4
+
+### Query: title+stack (3 tasks with every method)
+
+| method | acc@1 | acc@5 | recall@10 | mrr | recall@2ktok | recall@8ktok | file_acc@1 |
+|---|---|---|---|---|---|---|---|
+| bm25 | 0.00 | 0.00 | 0.00 | 0.04 [0.01, 0.07] | 0.00 | 0.17 [0.00, 0.50] | 0.00 |
+| bm25+fusion-all | 0.00 | 0.00 | 0.00 | 0.03 [0.02, 0.03] | 0.00 | 0.17 [0.00, 0.50] | 0.00 |
+| sbfl | 0.00 | 0.33 | 0.33 | 0.13 [0.05, 0.25] | 0.03 | 0.22 [0.00, 0.50] | 0.00 |
+| bm25+sbfl | 0.00 | 0.00 | 0.36 | 0.27 [0.07, 0.50] | 0.03 | 0.22 [0.00, 0.50] | 0.33 |
+| stack | 0.00 | 0.00 | 0.05 | 0.17 [0.00, 0.50] | 0.03 | 0.05 [0.00, 0.15] | 0.00 |
+| bm25+stack | 0.00 | 0.00 | 0.03 | 0.06 [0.01, 0.14] | 0.00 | 0.19 [0.00, 0.50] | 0.00 |
+| bm25+stack+graphs | 0.00 | 0.00 | 0.00 | 0.04 [0.02, 0.07] | 0.00 | 0.03 [0.00, 0.08] | 0.00 |
+
+Paired against bm25 (Δ mean [95% CI], wins/ties/losses):
+
+- bm25+fusion-all: mrr -0.011 [-0.037, +0.011] 1/0/2; recall@8ktok +0.000 [+0.000, +0.000] 0/3/0
+- sbfl: mrr +0.089 [+0.019, +0.212] 3/0/0; recall@8ktok +0.051 [+0.000, +0.154] 1/2/0
+- bm25+sbfl: mrr +0.234 [+0.063, +0.429] 3/0/0; recall@8ktok +0.051 [+0.000, +0.154] 1/2/0
+- stack: mrr +0.128 [-0.035, +0.429] 1/0/2; recall@8ktok -0.115 [-0.500, +0.154] 1/1/1
+- bm25+stack: mrr +0.022 [-0.005, +0.071] 1/0/2; recall@8ktok +0.026 [+0.000, +0.077] 1/2/0
+- bm25+stack+graphs: mrr -0.001 [-0.011, +0.009] 1/1/1; recall@8ktok -0.141 [-0.500, +0.077] 1/1/1
+
+### Query: masked+stack (3 tasks with every method)
+
+| method | acc@1 | acc@5 | recall@10 | mrr | recall@2ktok | recall@8ktok | file_acc@1 |
+|---|---|---|---|---|---|---|---|
+| bm25 | 0.00 | 0.00 | 0.33 | 0.08 [0.01, 0.17] | 0.00 | 0.33 [0.00, 1.00] | 0.00 |
+| bm25+fusion-all | 0.00 | 0.33 | 0.33 | 0.18 [0.01, 0.50] | 0.17 | 0.33 [0.00, 1.00] | 0.33 |
+| sbfl | 0.00 | 0.33 | 0.33 | 0.13 [0.05, 0.25] | 0.03 | 0.22 [0.00, 0.50] | 0.00 |
+| bm25+sbfl | 0.00 | 0.00 | 0.53 | 0.58 [0.25, 1.00] | 0.19 | 0.22 [0.00, 0.50] | 0.33 |
+| stack | 0.00 | 0.00 | 0.05 | 0.17 [0.00, 0.50] | 0.03 | 0.05 [0.00, 0.15] | 0.00 |
+| bm25+stack | 0.00 | 0.00 | 0.36 | 0.09 [0.01, 0.14] | 0.00 | 0.36 [0.00, 1.00] | 0.00 |
+| bm25+stack+graphs | 0.00 | 0.00 | 0.33 | 0.10 [0.01, 0.20] | 0.00 | 0.36 [0.00, 1.00] | 0.00 |
+
+Paired against bm25 (Δ mean [95% CI], wins/ties/losses):
+
+- bm25+fusion-all: mrr +0.101 [-0.029, +0.333] 1/0/2; recall@8ktok +0.000 [+0.000, +0.000] 0/3/0
+- sbfl: mrr +0.049 [-0.121, +0.236] 2/0/1; recall@8ktok -0.115 [-1.000, +0.500] 2/0/1
+- bm25+sbfl: mrr +0.503 [+0.236, +0.833] 3/0/0; recall@8ktok -0.115 [-0.500, +0.154] 1/1/1
+- stack: mrr +0.088 [-0.166, +0.441] 1/0/2; recall@8ktok -0.282 [-1.000, +0.154] 1/1/1
+- bm25+stack: mrr +0.009 [-0.024, +0.052] 1/0/2; recall@8ktok +0.026 [+0.000, +0.077] 1/2/0
+- bm25+stack+graphs: mrr +0.017 [-0.007, +0.033] 2/0/1; recall@8ktok +0.026 [+0.000, +0.077] 1/2/0
 

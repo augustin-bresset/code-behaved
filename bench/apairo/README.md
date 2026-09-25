@@ -92,6 +92,22 @@ The fix's tests fail on the base code in 37 of the 53 tasks, and those failing t
 
 This is where behavior pays: not as a neighbourhood around words, but as the record of what ran when the bug happened.
 
+### Only the traceback
+
+Often a bug report brings no test, only the error and its traceback. In 24 of the 37 reproduced tasks, a failing test crashes inside project code, so it has a stack. In that case the traceback alone is ranked: the raising frame first, then its callers.
+
+| method (title query) | MRR | recall@8ktok |
+|---|---|---|
+| BM25 | 0.39 | 0.50 |
+| traceback alone | 0.59 | 0.41 |
+| BM25 + traceback | **0.69** (+0.30 ✓) | 0.60 (+0.11 ✓) |
+| BM25 + traceback + graphs | 0.65 (+0.26 ✓) | **0.65** (+0.16 ✓, 12/12/0) |
+| BM25 + SBFL (full failing execution) | 0.64 | 0.60 |
+
+✓ = significant against BM25. The masked query gives the same picture.
+
+**The traceback is worth as much as the whole failing execution.** It puts the right function on top (MRR), and graphs then widen coverage.
+
 ## Next
 
 - **The regime where behavior should matter: a failing test.** 41 of the 53 tasks record the tests the fix added. Running those at the base commit and ranking by what they execute is the dynamic anchor, and it must be compared with spectrum-based fault localization (SBFL, e.g. Ochiai), the classic baseline for it.

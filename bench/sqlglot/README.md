@@ -73,6 +73,10 @@ The fix's tests fail on the base code in 40 of the 60 tasks, and those failing t
 
 This is where behavior pays: not as a neighbourhood around words, but as the record of what ran when the bug happened.
 
+### Only the traceback
+
+Only 3 of the 40 reproduced tasks crash inside project code. sqlglot's bugs produce wrong SQL, and the test fails on its own assert, so no conclusion can be drawn. For bugs of this kind, only the whole failing execution (SBFL) helps.
+
 ## Next
 
 **Learning to rank over graph features.** Each graph becomes a feature of a candidate:

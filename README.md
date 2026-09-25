@@ -153,6 +153,12 @@ The regime where behavior should matter most is still to come: a failing test, c
 
 All of these are significant in all four settings. Behavior pays as the record of what ran when the bug happened, rather than as a neighbourhood around words.
 
+**With only a traceback** (a crash in project code: 24 apairo tasks):
+- BM25 + traceback raises MRR from 0.39 to 0.69.
+- Adding graphs brings recall@8ktok from 0.50 to 0.65 (12 wins, 0 losses).
+
+That is as good as the whole failing execution. sqlglot's bugs rarely crash (3/40): they produce wrong output, and there only the failing execution helps.
+
 ## Limitations (v0.1)
 
 - **Python only.** No MCP server yet.
