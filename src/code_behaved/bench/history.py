@@ -23,6 +23,7 @@ from ..parser.symbols import _scope_members
 from .mine import _enclosing, git, is_test_path, parse_diff
 
 MAX_UNITS_PER_COMMIT = 30  # bulk renames and formatting passes say nothing about coupling
+MAX_COMMITS = 3000  # the most recent history: enough coupling, bounded cost
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
@@ -36,16 +37,18 @@ class CatFile:
             stdout=subprocess.PIPE,
         )
 
-    def read(self, rev_path: str) -> bytes | None:
+    def read(self, rev_path: str) -> tuple[str, bytes] | None:
+        """(blob sha, content), or None when the path does not exist there."""
         assert self.proc.stdin and self.proc.stdout
         self.proc.stdin.write(rev_path.encode() + b"\n")
         self.proc.stdin.flush()
         header = self.proc.stdout.readline()
         if header.endswith(b" missing\n"):
             return None
-        data = self.proc.stdout.read(int(header.split()[2]))
+        sha, _, size = header.split()
+        data = self.proc.stdout.read(int(size))
         self.proc.stdout.read(1)  # the newline after each object
-        return data
+        return sha.decode(), data
 
     def close(self) -> None:
         if self.proc.stdin:
@@ -53,11 +56,11 @@ class CatFile:
         self.proc.wait()
 
 
-def source_units(source: bytes | None) -> list[tuple[int, int, str]]:
+def source_units(source: bytes) -> list[tuple[int, int, str]]:
     """(first line, last line, qualname) of classes, methods and module-level
     functions: the units of the benchmark, without nested functions."""
     try:
-        tree = ast.parse(source or b"")
+        tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return []
     units: list[tuple[int, int, str]] = []
@@ -76,10 +79,21 @@ def source_units(source: bytes | None) -> list[tuple[int, int, str]]:
     return units
 
 
-def _touched(cat: CatFile, rev: str, path: str | None, ranges: list[tuple[int, int]]) -> set[str]:
+def _touched(
+    cat: CatFile,
+    rev: str,
+    path: str | None,
+    ranges: list[tuple[int, int]],
+    parsed: dict[str, list[tuple[int, int, str]]],
+) -> set[str]:
     if path is None or is_test_path(path) or not ranges:
         return set()
-    units = source_units(cat.read(f"{rev}:{path}"))
+    blob = cat.read(f"{rev}:{path}")
+    if blob is None:
+        return set()
+    if blob[0] not in parsed:  # a file's "after" is often the next commit's "before"
+        parsed[blob[0]] = source_units(blob[1])
+    units = parsed[blob[0]]
     touched = set()
     for start, count in ranges:
         spans = [(line, line) for line in range(start, start + count)] or [(start, start + 1)]
@@ -89,12 +103,24 @@ def _touched(cat: CatFile, rev: str, path: str | None, ranges: list[tuple[int, i
     return touched
 
 
-def unit_history(repo: Path, cache: Path) -> dict[str, list[str]]:
-    """Commit sha -> units it modified (on either side of its diff), for every
-    non-merge commit touching Python files. Cached; only new commits are read."""
+def unit_history(repo: Path, cache: Path, max_commits: int = MAX_COMMITS) -> dict[str, list[str]]:
+    """Commit sha -> units it modified (on either side of its diff), for the
+    ``max_commits`` most recent non-merge commits touching Python files.
+    Cached; only new commits are read."""
     history: dict[str, list[str]] = json.loads(cache.read_text()) if cache.exists() else {}
-    log = git(repo, "log", "--no-merges", "-U0", "-M", "--format=%x00%H %P", "--", "*.py")
+    log = git(
+        repo,
+        "log",
+        "--no-merges",
+        f"--max-count={max_commits}",
+        "-U0",
+        "-M",
+        "--format=%x00%H %P",
+        "--",
+        "*.py",
+    )
     cat = CatFile(repo)
+    parsed: dict[str, list[tuple[int, int, str]]] = {}
     try:
         for chunk in log.split("\x00")[1:]:
             header, _, diff = chunk.partition("\n")
@@ -104,8 +130,8 @@ def unit_history(repo: Path, cache: Path) -> dict[str, list[str]]:
             keys: set[str] = set()
             if parents:  # the root commit adds everything: no coupling to learn
                 for change in parse_diff(diff):
-                    keys |= _touched(cat, parents[0], change.old_path, change.old_ranges)
-                    keys |= _touched(cat, sha, change.new_path, change.new_ranges)
+                    keys |= _touched(cat, parents[0], change.old_path, change.old_ranges, parsed)
+                    keys |= _touched(cat, sha, change.new_path, change.new_ranges, parsed)
             history[sha] = sorted(keys)
     finally:
         cat.close()
