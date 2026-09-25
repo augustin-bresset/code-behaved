@@ -15,6 +15,7 @@ only ever run together. (Transition probabilities P(B|A) are computed in
 from __future__ import annotations
 
 import math
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 
 from ..store import Store
@@ -39,40 +40,44 @@ def npmi(p_a: float, p_b: float, p_ab: float) -> float:
     return math.log(p_ab / (p_a * p_b)) / -math.log(p_ab)
 
 
+class TraceIndex:
+    """Which traces each node belongs to, held in memory: one query to load,
+    then ``related`` is cheap enough to call for many seeds (the benchmark)."""
+
+    def __init__(self, store: Store) -> None:
+        c = store.conn
+        self.total: int = c.execute("SELECT COUNT(*) FROM traces").fetchone()[0]
+        self.traces_of: dict[str, set[int]] = defaultdict(set)
+        self.nodes_in: dict[int, list[str]] = defaultdict(list)
+        for trace_id, node in c.execute("SELECT trace_id, node_id FROM trace_nodes"):
+            self.traces_of[node].add(trace_id)
+            self.nodes_in[trace_id].append(node)
+        self.types: dict[str, str] = dict(c.execute("SELECT id, type FROM nodes"))
+
+    def related(self, nid: str, k: int = 10, *, include_tests: bool = False) -> list[Related]:
+        mine = self.traces_of.get(nid)
+        if not mine:
+            return []
+        shared: Counter[str] = Counter()
+        for trace_id in mine:
+            shared.update(self.nodes_in[trace_id])
+        excluded = {"module"} if include_tests else {"module", "test"}
+        p_a = len(mine) / self.total
+        ranked = []
+        for other, n in shared.items():
+            if other == nid or self.types.get(other) in excluded:
+                continue
+            frequency = len(self.traces_of[other])
+            score = npmi(p_a, frequency / self.total, n / self.total)
+            ranked.append(Related(other, score, n, frequency))
+        ranked.sort(key=lambda r: (-r.npmi, -r.shared, r.id))
+        return ranked[:k]
+
+
 def related(
     store: Store, nid: str, k: int = 10, *, include_tests: bool = False
 ) -> tuple[int, int, list[Related]]:
     """Returns (traces containing ``nid``, total traces, top-k related nodes)."""
-    c = store.conn
-    total = c.execute("SELECT COUNT(*) FROM traces").fetchone()[0]
-    mine = [r[0] for r in c.execute("SELECT trace_id FROM trace_nodes WHERE node_id = ?", (nid,))]
-    if not mine or not total:
-        return len(mine), total, []
-    marks = ",".join("?" * len(mine))
-    shared = {
-        r[0]: r[1]
-        for r in c.execute(
-            f"SELECT node_id, COUNT(*) FROM trace_nodes WHERE trace_id IN ({marks}) "
-            "GROUP BY node_id",
-            mine,
-        )
-    }
-    frequency = {
-        r[0]: r[1] for r in c.execute("SELECT node_id, COUNT(*) FROM trace_nodes GROUP BY node_id")
-    }
-    excluded = {"module"} if include_tests else {"module", "test"}
-    types = {
-        r["id"]: r["type"]
-        for r in c.execute(
-            f"SELECT id, type FROM nodes WHERE id IN ({','.join('?' * len(shared))})",
-            list(shared),
-        )
-    }
-    p_a = len(mine) / total
-    ranked = [
-        Related(other, npmi(p_a, frequency[other] / total, n / total), n, frequency[other])
-        for other, n in shared.items()
-        if other != nid and types.get(other) not in excluded
-    ]
-    ranked.sort(key=lambda r: (-r.npmi, -r.shared, r.id))
-    return len(mine), total, ranked[:k]
+    index = TraceIndex(store)
+    mine = len(index.traces_of.get(nid, ()))
+    return mine, index.total, index.related(nid, k, include_tests=include_tests)
