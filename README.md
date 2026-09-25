@@ -147,6 +147,12 @@ The regime where behavior should matter most is still to come: a failing test, c
 - Yet every precise graph (inheritance, co-change, static and observed calls) points to missed gold 6–23× better than random, and agreement between graphs still predicts gold (×6 → ×10 → ×16 for 1 → 2 → 3+ graphs).
 - The loss comes from dense graphs (a class with a thousand methods) drowning the precise ones. The next step is to learn how much to trust each graph from its features, across repositories.
 
+**With a failing test (`code-behaved-bench reproduce`).** The fix's tests are laid over the code before the fix and run under the tracer; they reproduce the bug in 37/53 apairo tasks and 40/60 sqlglot tasks. Adding the failing execution (spectrum-based fault localization, Ochiai) to the text is the largest gain measured:
+- recall@8ktok +0.13 to +0.15 and MRR +0.11 to +0.19 over BM25;
+- text + execution + graphs beats the best text-only method by MRR +0.14 to +0.19 and recall +0.11 to +0.23.
+
+All of these are significant in all four settings. Behavior pays as the record of what ran when the bug happened, rather than as a neighbourhood around words.
+
 ## Limitations (v0.1)
 
 - **Python only.** No MCP server yet.

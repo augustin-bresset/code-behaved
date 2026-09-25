@@ -66,6 +66,32 @@ Each votes for the neighbours of the top BM25 hits, with votes normalised by √
 - **Learned weights vary from fold to fold**, and no graph is consistently silenced. 52 tasks do not identify a best mix, and equal weights do about as well.
 - **Behavior within fusion shifts the trade-off; it doesn't add on top.** Paired against fusion-structure, fusion-behavior raises MRR (+0.013 to +0.030) and lowers recall@8ktok (−0.015 to −0.024). None of it is significant. Co-change adds nothing measurable.
 
+## With a failing test
+
+The fix's tests are laid over the code before the fix and run under the tracer. For the tasks where they fail, a reproduction of the bug, text and execution can be combined:
+
+```bash
+code-behaved-bench reproduce bench/apairo/tasks.jsonl --python $V/bin/python -j 6   # seconds
+```
+
+The fix's tests fail on the base code in 37 of the 53 tasks, and those failing tests run 61 % of the gold. Best results (masked query):
+
+| method | MRR | recall@8ktok |
+|---|---|---|
+| BM25 | 0.47 | 0.54 |
+| text fusion | 0.53 | 0.62 |
+| SBFL (Ochiai) | 0.47 | 0.66 |
+| BM25 + SBFL | 0.61 | 0.69 |
+| SBFL + graphs | 0.56 | **0.77** |
+| BM25 + SBFL + graphs | **0.67** | 0.73 |
+
+- **Execution added to the text is a large, significant gain.** Compare bm25 + the failing test's spectrum (Ochiai) with bm25 alone: recall@8ktok +0.13 to +0.15 in all four settings (two repositories, title or masked query), and MRR +0.11 to +0.19.
+- **It beats the best text-only method too.** Text + execution + graphs against text fusion: MRR +0.14 to +0.19 and recall@8ktok +0.11 to +0.23. All significant, in all four settings.
+- **SBFL alone depends on the codebase.** On apairo it beats BM25. On sqlglot, where any SQL statement runs through hundreds of parser and generator functions, it is weak (MRR 0.21), and the text is what makes it precise.
+- **Graphs add a little on top of text + execution:** recall +0.02 to +0.04, not significant. Graphs seeded by the failing execution alone help on apairo (+0.106 recall over SBFL, 10/26/1) and not on sqlglot.
+
+This is where behavior pays: not as a neighbourhood around words, but as the record of what ran when the bug happened.
+
 ## Next
 
 - **The regime where behavior should matter: a failing test.** 41 of the 53 tasks record the tests the fix added. Running those at the base commit and ranking by what they execute is the dynamic anchor, and it must be compared with spectrum-based fault localization (SBFL, e.g. Ochiai), the classic baseline for it.

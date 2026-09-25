@@ -48,6 +48,31 @@ All 60 base commits trace, every suite passes, and no frame is lost:
 5. **Agreement still predicts gold.** Among the precise graphs (static, inherit, cochange, observed, npmi top5), with the masked query, a candidate reached by 1 graph is gold ×6 random, by 2 graphs ×10, by 3+ ×16.
 6. **So the aggregation rule is at fault, not the graphs.** sqlglot's `Parser` and `Generator` classes have over a thousand methods, so the `class` and `file` graphs offer 700–1,100 candidates per task. With the same weight as the precise graphs, they drown them. The learned weights move from fold to fold and don't fix it.
 
+## With a failing test
+
+The fix's tests are laid over the code before the fix and run under the tracer. For the tasks where they fail, a reproduction of the bug, text and execution can be combined:
+
+```bash
+code-behaved-bench reproduce bench/sqlglot/tasks.jsonl --python $V/bin/python -j 6   # seconds
+```
+
+The fix's tests fail on the base code in 40 of the 60 tasks, and those failing tests run 85 % of the gold. Best results (title query):
+
+| method | MRR | recall@8ktok |
+|---|---|---|
+| BM25 | 0.35 | 0.55 |
+| text fusion | 0.33 | 0.57 |
+| SBFL (Ochiai) | 0.21 | 0.46 |
+| BM25 + SBFL | 0.45 | 0.68 |
+| BM25 + SBFL + graphs | **0.50** | **0.70** |
+
+- **Execution added to the text is a large, significant gain.** Compare bm25 + the failing test's spectrum (Ochiai) with bm25 alone: recall@8ktok +0.13 to +0.15 in all four settings (two repositories, title or masked query), and MRR +0.11 to +0.19.
+- **It beats the best text-only method too.** Text + execution + graphs against text fusion: MRR +0.14 to +0.19 and recall@8ktok +0.11 to +0.23. All significant, in all four settings.
+- **SBFL alone depends on the codebase.** On apairo it beats BM25. On sqlglot, where any SQL statement runs through hundreds of parser and generator functions, it is weak (MRR 0.21), and the text is what makes it precise.
+- **Graphs add a little on top of text + execution:** recall +0.02 to +0.04, not significant. Graphs seeded by the failing execution alone help on apairo (+0.106 recall over SBFL, 10/26/1) and not on sqlglot.
+
+This is where behavior pays: not as a neighbourhood around words, but as the record of what ran when the bug happened.
+
 ## Next
 
 **Learning to rank over graph features.** Each graph becomes a feature of a candidate:
