@@ -9,7 +9,7 @@ attributes), since its methods are units of their own.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..store import Store
@@ -27,11 +27,7 @@ class Unit:
     start: int
     end: int
     text: str
-
-    @property
-    def cost(self) -> int:
-        """Tokens an agent spends reading it (rough: 4 characters per token)."""
-        return max(1, len(self.text) // CHARS_PER_TOKEN)
+    cost: int  # tokens an agent spends reading it (rough: 4 characters per token)
 
 
 def unit_id(node_id: str) -> str:
@@ -62,7 +58,10 @@ class Corpus:
             if r["type"] == "class" and r["id"] in first_member:
                 end = min(end, first_member[r["id"]] - 1)
             text = "\n".join(sources[r["file"]][r["line_start"] - 1 : end])
-            self.units[r["id"]] = Unit(r["id"], r["type"], r["file"], r["line_start"], end, text)
+            cost = max(1, len(text) // CHARS_PER_TOKEN)
+            self.units[r["id"]] = Unit(
+                r["id"], r["type"], r["file"], r["line_start"], end, text, cost
+            )
         self.order = {uid: i for i, uid in enumerate(self.units)}
         self.tokens: dict[str, Counter[str]] = {
             uid: Counter(tokenize(f"{u.file} {uid.replace(':', ' ')} {u.text}"))
@@ -76,7 +75,22 @@ class Corpus:
         uid = unit_id(node_id)
         return uid if uid in self.units else None
 
+    def view(self) -> CorpusView:
+        return CorpusView(self)
 
-def rank(corpus: Corpus, scores: dict[str, float]) -> list[str]:
+
+class CorpusView:
+    """What ranking and scoring need from a corpus (order, files, costs),
+    without source text or tokens: cheap to keep for many tasks at once."""
+
+    def __init__(self, corpus: Corpus) -> None:
+        self.units = {uid: replace(u, text="") for uid, u in corpus.units.items()}
+        self.order = corpus.order
+
+    def __len__(self) -> int:
+        return len(self.units)
+
+
+def rank(corpus: Corpus | CorpusView, scores: dict[str, float]) -> list[str]:
     """Every unit, best first; unscored units keep corpus order at the end."""
     return sorted(corpus.units, key=lambda uid: (-scores.get(uid, 0.0), corpus.order[uid]))

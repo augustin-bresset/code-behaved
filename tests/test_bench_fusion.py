@@ -57,7 +57,7 @@ def test_learning_silences_a_misleading_graph(traced_repo: Path):
         wrong = units[(i + 5) % len(units)]
         base = {units[(i + 1) % len(units)]: 1.0}  # a lexical hit that is not gold
         received = {"good": {gold: 1.0}, "bad": {wrong: 3.0}}
-        samples.append(Sample(f"t{i}", base, received, {gold}, corpus))
+        samples.append(Sample(f"t{i}", base, received, {gold}, corpus.view()))
     weights, _ = learn(samples, graphs=("good", "bad"))
     assert weights["bad"] == 0.0 and weights["good"] > 0
     rankings, learned = cross_validate(samples)

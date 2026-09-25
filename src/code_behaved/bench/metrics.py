@@ -14,7 +14,7 @@ from __future__ import annotations
 import random
 from collections.abc import Sequence
 
-from .corpus import Corpus
+from .corpus import Corpus, CorpusView
 
 ACC_K = (1, 5, 10)
 RECALL_K = (5, 10, 20)
@@ -22,7 +22,9 @@ BUDGETS = (2000, 8000)
 FILE_K = (1, 3)
 
 
-def evaluate(ranking: Sequence[str], gold: set[str], corpus: Corpus) -> dict[str, float]:
+def evaluate(
+    ranking: Sequence[str], gold: set[str], corpus: Corpus | CorpusView
+) -> dict[str, float]:
     position = {uid: i + 1 for i, uid in enumerate(ranking)}
     ranks = sorted(position[g] for g in gold if g in position)
     found_all = len(ranks) == len(gold) and bool(ranks)

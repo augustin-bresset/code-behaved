@@ -18,7 +18,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from .corpus import Corpus, rank
+from .corpus import CorpusView, rank
 from .metrics import evaluate
 
 STRUCTURE = ("static", "class", "file", "inherit")
@@ -100,7 +100,7 @@ class Sample:
     base: dict[str, float]
     votes: Votes
     gold: set[str]
-    corpus: Corpus
+    corpus: CorpusView
 
 
 def objective(samples: list[Sample], weights: Mapping[str, float], alpha: float) -> float:

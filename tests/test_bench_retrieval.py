@@ -51,6 +51,10 @@ def test_corpus_units(corpus: Corpus):
         "toypkg.ranking:make_counter"
     )
     assert unit_id("m:f.<locals>.g.<locals>.h") == "m:f"
+    view = corpus.view()
+    unit = view.units["toypkg.helpers:normalize"]
+    assert unit.text == "" and unit.cost == corpus.units["toypkg.helpers:normalize"].cost
+    assert rank(view, {"toypkg.helpers:scale": 1.0}) == rank(corpus, {"toypkg.helpers:scale": 1.0})
 
 
 def test_grep_and_rank(corpus: Corpus):

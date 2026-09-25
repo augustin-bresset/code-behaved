@@ -148,6 +148,7 @@ def run(
                     histories[group[0].repo] = unit_history(repo, cache)
                 past = ancestors(repo, group[0].base_commit)
                 retriever.use_history(histories[group[0].repo], past)
+            view = None
             executed = {
                 retriever.corpus.unit_of(r[0])
                 for r in store.conn.execute("SELECT DISTINCT node_id FROM trace_nodes")
@@ -171,9 +172,9 @@ def run(
                     if status.get("traced"):
                         rows.append(_reach(task.id, regime, retriever, query, gold))
                         if CV_METHOD in methods:
+                            view = view or retriever.corpus.view()
                             base, received = retriever.fusion_inputs(query)
-                            sample = Sample(task.id, base, received, gold, retriever.corpus)
-                            samples[regime].append(sample)
+                            samples[regime].append(Sample(task.id, base, received, gold, view))
                     for method in methods:
                         if method == CV_METHOD:
                             continue
