@@ -138,6 +138,35 @@ def test_resolution_corner_cases(tmp_path: Path):
     assert nodes["test_cli:TestMain.not_a_test"].type is NodeType.METHOD
 
 
+def test_property_setter_keeps_getter_calls(tmp_path: Path):
+    write(
+        tmp_path,
+        {
+            "geo.py": """
+                def compute():
+                    return 1
+
+                def log():
+                    pass
+
+                class Base:
+                    @property
+                    def size(self):
+                        return compute()
+
+                    @size.setter
+                    def size(self, value):
+                        log()
+            """,
+        },
+    )
+    nodes, calls, _ = graph(tmp_path)
+    # getter and setter share the id `Base.size`, as their co_qualname does
+    assert calls[("geo:Base.size", "geo:compute")] == "exact"
+    assert calls[("geo:Base.size", "geo:log")] == "exact"
+    assert (nodes["geo:Base.size"].line_start, nodes["geo:Base.size"].line_end) == (9, 11)
+
+
 def test_syntax_errors_are_reported(tmp_path: Path):
     write(tmp_path, {"ok.py": "def f():\n    pass\n", "broken.py": "def (:\n"})
     project, nodes, _ = build_static_graph(tmp_path)

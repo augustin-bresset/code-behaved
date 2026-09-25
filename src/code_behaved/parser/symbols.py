@@ -58,6 +58,7 @@ class Definition:
     line_start: int
     line_end: int
     signature: str
+    is_property: bool = False
 
     @property
     def id(self) -> str:
@@ -84,6 +85,9 @@ class Project:
         self.root = root.resolve()
         self.modules: dict[str, ModuleInfo] = {}
         self.definitions: dict[str, Definition] = {}
+        # Every definition scope, including those sharing an id with an earlier
+        # one (a property's setter is `Class.prop` too, like its getter).
+        self.scopes: list[Scope] = []
         self.errors: list[str] = []
         self._namespaces: set[str] = set()
         self._mro: dict[str, list[str]] = {}
@@ -141,14 +145,19 @@ class Project:
             if not isinstance(child, ast.ClassDef):
                 inner.locals = _function_locals(child)
             scope.defs[child.name] = qualname
-            decorators = [d.lineno for d in child.decorator_list]
-            self.definitions[inner.id] = Definition(
-                scope=inner,
-                name=child.name,
-                line_start=min([child.lineno, *decorators]),
-                line_end=child.end_lineno or child.lineno,
-                signature=_signature(child),
-            )
+            self.scopes.append(inner)
+            role = _property_role(child) if scope.kind is NodeType.CLASS else None
+            known = self.definitions.get(inner.id)
+            if not (role == "accessor" and known is not None and known.is_property):
+                decorators = [d.lineno for d in child.decorator_list]
+                self.definitions[inner.id] = Definition(
+                    scope=inner,
+                    name=child.name,
+                    line_start=min([child.lineno, *decorators]),
+                    line_end=child.end_lineno or child.lineno,
+                    signature=_signature(child),
+                    is_property=role is not None,
+                )
             self._collect(info, inner, test_file)
 
     def _record_import(self, info: ModuleInfo, scope: Scope, node: ast.stmt) -> None:
@@ -263,6 +272,10 @@ class Project:
         d = self.definitions.get(def_id)
         return d is not None and d.kind is NodeType.CLASS
 
+    def is_property(self, def_id: str) -> bool:
+        d = self.definitions.get(def_id)
+        return d is not None and d.is_property
+
     def mro(self, class_id: str, _stack: tuple[str, ...] = ()) -> list[str]:
         """Depth-first, keep-last-occurrence linearisation: equals C3 on the
         hierarchies real code uses (single inheritance, diamonds)."""
@@ -336,6 +349,20 @@ def _kind(node: ast.AST, parent: Scope, test_file: bool) -> NodeType:
     if parent.kind is NodeType.MODULE and is_test_name:
         return NodeType.TEST
     return NodeType.FUNCTION
+
+
+def _property_role(node: ast.AST) -> str | None:
+    """ "property" for @property / @cached_property, "accessor" for
+    @x.setter / @x.getter / @x.deleter, None for anything else."""
+    for d in getattr(node, "decorator_list", ()):
+        if isinstance(d, ast.Name) and d.id in ("property", "cached_property"):
+            return "property"
+        if isinstance(d, ast.Attribute):
+            if d.attr == "cached_property":
+                return "property"
+            if d.attr in ("setter", "getter", "deleter"):
+                return "accessor"
+    return None
 
 
 def _signature(node: ast.AST) -> str:

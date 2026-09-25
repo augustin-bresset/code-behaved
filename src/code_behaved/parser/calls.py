@@ -72,10 +72,11 @@ def _edges(project: Project) -> list[Edge]:
                 add(info.name, target, EdgeType.IMPORTS)
         _scope_calls(project, info.scope, info.tree.body, add)
 
-    for d in project.definitions.values():
-        node = d.scope.node
+    for scope in project.scopes:
+        node = scope.node
         assert isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
-        _scope_calls(project, d.scope, node.body, add)
+        _scope_calls(project, scope, node.body, add)
+    for d in project.definitions.values():
         if d.kind is NodeType.CLASS:
             for base in project.bases(d.id):
                 add(d.id, base, EdgeType.INHERITS)
