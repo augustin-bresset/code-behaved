@@ -20,6 +20,8 @@ def test_prepare_run_report(history: Path, tmp_path: Path):
     statuses = prepare(tasks, workdir, python=sys.executable, echo=quiet)
     assert statuses[0]["traced"] and statuses[0]["traces"] == 1
     assert prepare(tasks, workdir, python=sys.executable, echo=quiet) == statuses  # cached
+    ws = workdir / "proj" / tasks[0].base_commit[:12]
+    assert not (ws / ".code-behaved" / "trace.jsonl").exists()  # ingested, then dropped
 
     rows = run(tasks, workdir)
     [task] = [r for r in rows if r["kind"] == "task"]
@@ -82,3 +84,12 @@ def test_cli(history: Path, tmp_path: Path):
     assert {r.get("method") for r in rows if r["kind"] == "result"} == {"bm25"}
     out = runner.invoke(main, ["report", str(results)]).output
     assert "### Query: title" in out
+
+
+def test_prepare_in_parallel(history: Path, tmp_path: Path):
+    workdir = tmp_path / "work"
+    tasks, _ = mine(history, workdir)
+    statuses = prepare(tasks, workdir, python=sys.executable, jobs=2, keep_traces=True, echo=quiet)
+    assert statuses[0]["traced"]
+    ws = workdir / "proj" / tasks[0].base_commit[:12]
+    assert (ws / ".code-behaved" / "trace.jsonl").exists()

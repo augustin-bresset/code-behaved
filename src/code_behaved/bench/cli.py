@@ -54,11 +54,21 @@ def mine_command(
 @click.argument("tasks", type=_FILE)
 @click.option("--python", help="Interpreter for the tests [default: REPO/.venv/bin/python].")
 @click.option("--no-trace", is_flag=True, help="Index only (static methods).")
+@click.option("-j", "--jobs", default=1, show_default=True, help="Workspaces prepared at once.")
+@click.option("--keep-traces", is_flag=True, help="Keep raw trace files after ingestion.")
 @_WORKDIR
-def prepare(tasks: Path, python: str | None, no_trace: bool, workdir: Path) -> None:
+def prepare(
+    tasks: Path, python: str | None, no_trace: bool, jobs: int, keep_traces: bool, workdir: Path
+) -> None:
     """Check out, index and trace the base commit of every task (cached)."""
     statuses = bench.prepare(
-        read_tasks(tasks), workdir, python=python, trace=not no_trace, echo=click.echo
+        read_tasks(tasks),
+        workdir,
+        python=python,
+        trace=not no_trace,
+        jobs=jobs,
+        keep_traces=keep_traces,
+        echo=click.echo,
     )
     traced = sum(bool(s.get("traced")) for s in statuses)
     click.echo(f"{len(statuses)} workspaces ready, {traced} traced")

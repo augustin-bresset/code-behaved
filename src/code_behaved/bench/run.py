@@ -6,6 +6,7 @@ import json
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from ..graph import build
@@ -41,54 +42,77 @@ def _by_workspace(tasks: Iterable[Task], workdir: Path) -> dict[Path, list[Task]
 # ------------------------------------------------------------------ prepare
 
 
+def _prepare_workspace(
+    ws: Path, task: Task, python: str | None, trace: bool, keep_trace: bool
+) -> dict:
+    started = time.monotonic()
+    checkout(Path(task.repo_path), task.base_commit, ws)
+    index = build.index(ws)
+    status = {"base": task.base_commit, "units": index.nodes, "traced": False}
+    if trace:
+        out = ws / STATE_DIR / "trace.jsonl"
+        interpreter = python or default_python(Path(task.repo_path))
+        code = run_pytest(ws, out, interpreter, QUIET, log=ws / STATE_DIR / "pytest.log")
+        status["pytest_exit"] = code
+        if out.exists():
+            report = build.ingest(ws, out)
+            status.update(
+                traced=True,
+                traces=report.traces,
+                edges=report.edges,
+                skipped=dict(report.skipped),
+                dynamic_only=len(report.dynamic_only),
+            )
+            if not keep_trace:  # ingested; the raw file can weigh more than the index
+                out.unlink()
+    status["seconds"] = round(time.monotonic() - started, 1)
+    _status_path(ws).write_text(json.dumps(status, indent=2))
+    return status
+
+
 def prepare(
     tasks: list[Task],
     workdir: Path,
     *,
     python: str | None = None,
     trace: bool = True,
+    jobs: int = 1,
+    keep_traces: bool = False,
     echo: Callable[[str], None] = print,
 ) -> list[dict]:
-    """Index (and trace) each base commit once; cached across calls."""
-    statuses = []
+    """Index (and trace) each base commit once; cached across calls, and run
+    ``jobs`` workspaces at a time."""
     groups = _by_workspace(tasks, workdir)
-    for i, (ws, group) in enumerate(groups.items(), start=1):
-        task = group[0]
+    statuses: dict[Path, dict] = {}
+    todo = []
+    for ws, group in groups.items():
         status = read_status(ws)
         if status and (status.get("traced") or not trace):
-            statuses.append(status)
-            continue
-        started = time.monotonic()
-        checkout(Path(task.repo_path), task.base_commit, ws)
-        index = build.index(ws)
-        status = {"base": task.base_commit, "units": index.nodes, "traced": False}
-        if trace:
-            out = ws / STATE_DIR / "trace.jsonl"
-            interpreter = python or default_python(Path(task.repo_path))
-            code = run_pytest(ws, out, interpreter, QUIET, log=ws / STATE_DIR / "pytest.log")
-            status["pytest_exit"] = code
-            if out.exists():
-                report = build.ingest(ws, out)
-                status.update(
-                    traced=True,
-                    traces=report.traces,
-                    edges=report.edges,
-                    skipped=dict(report.skipped),
-                    dynamic_only=len(report.dynamic_only),
-                )
-        status["seconds"] = round(time.monotonic() - started, 1)
-        _status_path(ws).write_text(json.dumps(status, indent=2))
-        statuses.append(status)
-        echo(
-            f"[{i}/{len(groups)}] {task.base_commit[:12]}: "
-            + (
-                f"{status.get('traces', 0)} tests traced, pytest exit {status.get('pytest_exit')}"
-                if trace
-                else "indexed"
-            )
-            + f" ({status['seconds']}s)"
+            statuses[ws] = status
+        else:
+            todo.append((ws, group[0]))
+
+    def done(ws: Path, status: dict) -> None:
+        statuses[ws] = status
+        detail = (
+            f"{status.get('traces', 0)} tests traced, pytest exit {status.get('pytest_exit')}"
+            if trace
+            else "indexed"
         )
-    return statuses
+        echo(f"[{len(statuses)}/{len(groups)}] {ws.name}: {detail} ({status['seconds']}s)")
+
+    if jobs <= 1:
+        for ws, task in todo:
+            done(ws, _prepare_workspace(ws, task, python, trace, keep_traces))
+    else:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            futures = {
+                pool.submit(_prepare_workspace, ws, task, python, trace, keep_traces): ws
+                for ws, task in todo
+            }
+            for future in as_completed(futures):
+                done(futures[future], future.result())
+    return [statuses[ws] for ws in groups]
 
 
 # ---------------------------------------------------------------------- run
