@@ -141,6 +141,12 @@ The regime where behavior should matter most is still to come: a failing test, c
 
 **Second run, multi-graph fusion.** Seven graphs (structure, behavior, git co-change) vote for the neighbours of the top BM25 hits, and their votes add up. This is the first significant gain: recall@8ktok +0.05 to +0.08 over BM25 with the masked query, and with weights cross-validated, 12 wins and 0 losses out of 52. Agreement between graphs and between seeds is what makes it work. Within the fusion, behavior trades a little budget recall for a better top of the ranking; nothing is significant yet.
 
+**sqlglot (60 tasks, 7× larger, [details](bench/sqlglot/README.md)).**
+- Grep is useless at this size, and single-graph expansion hurts.
+- Fusion only helps with the title query.
+- Yet every precise graph (inheritance, co-change, static and observed calls) points to missed gold 6–23× better than random, and agreement between graphs still predicts gold (×6 → ×10 → ×16 for 1 → 2 → 3+ graphs).
+- The loss comes from dense graphs (a class with a thousand methods) drowning the precise ones. The next step is to learn how much to trust each graph from its features, across repositories.
+
 ## Limitations (v0.1)
 
 - **Python only.** No MCP server yet.
