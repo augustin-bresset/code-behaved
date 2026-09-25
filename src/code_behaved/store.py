@@ -42,11 +42,12 @@ CREATE TABLE IF NOT EXISTS dyn_edges(
     source TEXT NOT NULL, target TEXT NOT NULL, count INTEGER NOT NULL,
     PRIMARY KEY(source, target));
 CREATE TABLE IF NOT EXISTS traces(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+-- The largest table by far (a test suite of 1,300 tests: ~500k rows); without
+-- rowid the primary key is the table, and lookups by node are rare enough
+-- (the `tests` query) to scan.
 CREATE TABLE IF NOT EXISTS trace_edges(
     trace_id INTEGER NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
-    count INTEGER NOT NULL, PRIMARY KEY(trace_id, source, target));
-CREATE INDEX IF NOT EXISTS trace_edges_source ON trace_edges(source);
-CREATE INDEX IF NOT EXISTS trace_edges_target ON trace_edges(target);
+    count INTEGER NOT NULL, PRIMARY KEY(trace_id, source, target)) WITHOUT ROWID;
 CREATE VIEW IF NOT EXISTS trace_nodes AS
     SELECT trace_id, source AS node_id FROM trace_edges
     UNION SELECT trace_id, target FROM trace_edges;
