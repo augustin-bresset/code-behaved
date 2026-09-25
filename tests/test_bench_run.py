@@ -30,7 +30,15 @@ def test_prepare_run_report(history: Path, tmp_path: Path):
     assert len(results) == len(REGIMES) * len(Retriever.METHODS)
     reach = [r for r in rows if r["kind"] == "reach"]
     assert len(reach) == len(REGIMES)
-    assert set(reach[0]["graphs"]) == {"static", "observed", "npmi", "npmi top5"}
+    assert set(reach[0]["graphs"]) == {
+        "static",
+        "class",
+        "file",
+        "inherit",
+        "observed",
+        "npmi",
+        "npmi top5",
+    }
     assert all(set(r["gold_ranks"]) == {"pkg.core:Store", "pkg.core:parse"} for r in results)
 
     text = report(rows)

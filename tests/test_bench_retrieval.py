@@ -105,3 +105,26 @@ def test_observed_edges_reach_what_static_misses(retriever: Retriever):
     assert position("bm25+observed") < position("bm25+static")
     for method in Retriever.METHODS:
         assert len(retriever.ranking(method, "dispatch")) == len(retriever.corpus)
+
+
+def test_structural_graphs(retriever: Retriever):
+    graph = retriever.graph
+    assert graph.class_of("toypkg.shapes:Circle.area") == {
+        "toypkg.shapes:Circle": 1.0,
+        "toypkg.shapes:Circle.__init__": 1.0,
+    }
+    assert set(graph.class_of("toypkg.shapes:Circle")) == {
+        "toypkg.shapes:Circle.__init__",
+        "toypkg.shapes:Circle.area",
+    }
+    assert graph.class_of("toypkg.helpers:normalize") == {}  # not in a class
+    assert set(graph.file_of("toypkg.helpers:normalize")) == {
+        "toypkg.helpers:log",
+        "toypkg.helpers:scale",
+    }
+    # a method and its override, a class and its base; siblings are not relatives
+    assert graph.inherit_of("toypkg.shapes:Circle.area") == {"toypkg.shapes:Shape.area": 1.0}
+    assert {"toypkg.shapes:Circle.area", "toypkg.shapes:Square.area"} <= set(
+        graph.inherit_of("toypkg.shapes:Shape.area")
+    )
+    assert "toypkg.shapes:Shape" in graph.inherit_of("toypkg.shapes:Square")

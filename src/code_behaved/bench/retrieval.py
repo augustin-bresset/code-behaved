@@ -87,11 +87,28 @@ def expand(
 
 
 class UnitGraph:
-    """Neighbourhoods between units, undirected, from one workspace graph."""
+    """Neighbourhoods between units, undirected, from one workspace graph.
+
+    Structure: ``static`` calls, ``class`` (members of one class), ``file``
+    (units of one file), ``inherit`` (a class and its relatives, a method and
+    its overrides). Behavior: ``observed`` calls, ``npmi`` (units running in
+    the same tests).
+    """
 
     def __init__(self, store: Store, corpus: Corpus) -> None:
         self.corpus = corpus
         self.store = store
+        self.owner: dict[str, str] = {}  # method -> its class unit
+        self.members: dict[str, list[str]] = defaultdict(list)  # class -> member units
+        self.by_file: dict[str, list[str]] = defaultdict(list)
+        for uid, unit in corpus.units.items():
+            self.by_file[unit.file].append(uid)
+            module, _, qualname = uid.partition(":")
+            parent = f"{module}:{qualname.rpartition('.')[0]}" if "." in qualname else None
+            if parent in corpus.units and corpus.units[parent].type == "class":
+                self.owner[uid] = parent
+                self.members[parent].append(uid)
+        self.inherit = self._inheritance()
         self.static = self._adjacency(
             """SELECT source, target,
                       CASE static_resolution WHEN 'exact' THEN 1.0 ELSE 0.5 END
@@ -113,6 +130,50 @@ class UnitGraph:
                 if weight > adjacency[x].get(y, 0.0):
                     adjacency[x][y] = weight
         return adjacency
+
+    def _inheritance(self) -> dict[str, dict[str, float]]:
+        bases: dict[str, set[str]] = defaultdict(set)
+        for source, target in self.store.conn.execute(
+            "SELECT source, target FROM edges WHERE type = 'inherits'"
+        ):
+            if source in self.corpus.units and target in self.corpus.units:
+                bases[source].add(target)
+
+        def ancestors(cls: str) -> set[str]:
+            found, stack = set(), list(bases.get(cls, ()))
+            while stack:
+                c = stack.pop()
+                if c not in found:
+                    found.add(c)
+                    stack.extend(bases.get(c, ()))
+            return found
+
+        def methods(cls: str) -> dict[str, str]:
+            return {m.rpartition(".")[2]: m for m in self.members.get(cls, [])}
+
+        adjacency: dict[str, dict[str, float]] = defaultdict(dict)
+        for cls in list(bases):
+            mine = methods(cls)
+            for ancestor in ancestors(cls):
+                pairs = [(cls, ancestor)]
+                theirs = methods(ancestor)
+                pairs += [(m, theirs[name]) for name, m in mine.items() if name in theirs]
+                for a, b in pairs:
+                    adjacency[a][b] = adjacency[b][a] = 1.0
+        return adjacency
+
+    def class_of(self, uid: str) -> dict[str, float]:
+        """A class's members; a method's class and sibling methods."""
+        cls = uid if uid in self.members else self.owner.get(uid)
+        if cls is None:
+            return {}
+        return {v: 1.0 for v in (cls, *self.members[cls]) if v != uid}
+
+    def file_of(self, uid: str) -> dict[str, float]:
+        return {v: 1.0 for v in self.by_file[self.corpus.units[uid].file] if v != uid}
+
+    def inherit_of(self, uid: str) -> dict[str, float]:
+        return self.inherit.get(uid, {})
 
     def static_of(self, uid: str) -> dict[str, float]:
         return self.static.get(uid, {})
@@ -143,6 +204,9 @@ class UnitGraph:
 
         return {
             "static": self.static_of,
+            "class": self.class_of,
+            "file": self.file_of,
+            "inherit": self.inherit_of,
             "observed": self.observed_of,
             "npmi": self.cooccurring_of,
             "npmi top5": npmi_top5,
