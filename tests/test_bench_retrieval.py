@@ -5,7 +5,7 @@ import pytest
 
 from code_behaved.bench.corpus import Corpus, unit_id
 from code_behaved.bench.metrics import bootstrap, evaluate
-from code_behaved.bench.retrieval import BM25, grep_scores, rank
+from code_behaved.bench.retrieval import BM25, Retriever, expand, grep_scores, rank
 from code_behaved.bench.text import tokenize
 from code_behaved.store import Store
 
@@ -73,3 +73,35 @@ def test_bootstrap():
     assert bootstrap([0.5] * 10) == (0.5, 0.5, 0.5)
     mean, low, high = bootstrap([0.0, 1.0] * 20)
     assert mean == 0.5 and 0.2 < low < 0.5 < high < 0.8
+
+
+def test_expand_pulls_neighbours_of_top_hits():
+    graph = {"a": {"b": 1.0}, "c": {"d": 1.0}}
+    scores = expand({"a": 4.0, "c": 1.0}, lambda u: graph.get(u, {}))
+    assert scores == {"a": 1.0, "b": 0.5, "c": 0.25, "d": 0.125}
+    assert expand({}, lambda u: {}) == {}
+
+
+@pytest.fixture
+def retriever(traced_repo: Path):
+    store = Store.open(traced_repo)
+    yield Retriever(traced_repo, store)
+    store.close()
+
+
+def test_unit_graph(retriever: Retriever):
+    graph = retriever.graph
+    dispatch = "toypkg.registry:dispatch"
+    assert {"toypkg.api:run_pipeline", "toypkg.helpers:log"} <= graph.static_of(dispatch).keys()
+    assert "toypkg.registry:double" not in graph.static_of(dispatch)  # registry: runtime only
+    assert "toypkg.registry:double" in graph.observed_of(dispatch)
+    assert graph.cooccurring_of("toypkg.helpers:normalize")["toypkg.helpers:scale"] == 1.0
+
+
+def test_observed_edges_reach_what_static_misses(retriever: Retriever):
+    def position(method: str) -> int:
+        return retriever.ranking(method, "dispatch").index("toypkg.registry:double")
+
+    assert position("bm25+observed") < position("bm25+static")
+    for method in Retriever.METHODS:
+        assert len(retriever.ranking(method, "dispatch")) == len(retriever.corpus)

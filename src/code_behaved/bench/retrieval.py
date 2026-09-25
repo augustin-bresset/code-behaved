@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
+from collections.abc import Callable
+from pathlib import Path
 
+from ..graph.behavioral import TraceIndex
+from ..store import Store
 from .corpus import Corpus
+from .text import tokenize
 
 
 class BM25:
@@ -48,3 +53,114 @@ def rank(corpus: Corpus, scores: dict[str, float]) -> list[str]:
     """Every unit, best first; unscored units keep corpus order at the end."""
     order = {uid: i for i, uid in enumerate(corpus.units)}
     return sorted(corpus.units, key=lambda uid: (-scores.get(uid, 0.0), order[uid]))
+
+
+# ------------------------------------------------------------ graph expansion
+
+SEEDS = 20  # top lexical hits whose neighbours get pulled up
+ALPHA = 0.5  # a neighbour of the best hit scores at most half of it
+NPMI_K = 50  # co-occurring units considered per seed
+
+
+def expand(
+    scores: dict[str, float],
+    neighbours: Callable[[str], dict[str, float]],
+    *,
+    alpha: float = ALPHA,
+    seeds: int = SEEDS,
+) -> dict[str, float]:
+    """Lexical scores (normalised to the best hit) plus, for each unit, the
+    strongest pull from one of the top seeds: ``alpha * weight * seed score``.
+    Taking the max rather than the sum keeps hubs (called by everything)
+    from floating up just for being connected."""
+    top = max(scores.values(), default=0.0)
+    if top <= 0:
+        return scores
+    base = {u: s / top for u, s in scores.items()}
+    boost: dict[str, float] = {}
+    for seed in sorted(base, key=lambda u: (-base[u], u))[:seeds]:
+        for v, weight in neighbours(seed).items():
+            pull = alpha * weight * base[seed]
+            if pull > boost.get(v, 0.0):
+                boost[v] = pull
+    return {u: base.get(u, 0.0) + boost.get(u, 0.0) for u in base.keys() | boost.keys()}
+
+
+class UnitGraph:
+    """Neighbourhoods between units, undirected, from one workspace graph."""
+
+    def __init__(self, store: Store, corpus: Corpus) -> None:
+        self.corpus = corpus
+        self.store = store
+        self.static = self._adjacency(
+            """SELECT source, target,
+                      CASE static_resolution WHEN 'exact' THEN 1.0 ELSE 0.5 END
+               FROM edges WHERE type = 'calls' AND static_resolution IS NOT NULL"""
+        )
+        self.observed = self._adjacency(
+            "SELECT source, target, 1.0 FROM edges WHERE type = 'calls' AND dyn_count > 0"
+        )
+        self._traces: TraceIndex | None = None
+        self._cooccurring: dict[str, dict[str, float]] = {}
+
+    def _adjacency(self, sql: str) -> dict[str, dict[str, float]]:
+        adjacency: dict[str, dict[str, float]] = defaultdict(dict)
+        for source, target, weight in self.store.conn.execute(sql):
+            a, b = self.corpus.unit_of(source), self.corpus.unit_of(target)
+            if a is None or b is None or a == b:
+                continue
+            for x, y in ((a, b), (b, a)):
+                if weight > adjacency[x].get(y, 0.0):
+                    adjacency[x][y] = weight
+        return adjacency
+
+    def static_of(self, uid: str) -> dict[str, float]:
+        return self.static.get(uid, {})
+
+    def observed_of(self, uid: str) -> dict[str, float]:
+        return self.observed.get(uid, {})
+
+    def cooccurring_of(self, uid: str) -> dict[str, float]:
+        """Units running in the same tests, weighted by NPMI (> 0 only)."""
+        if uid not in self._cooccurring:
+            if self._traces is None:
+                self._traces = TraceIndex(self.store)
+            found: dict[str, float] = {}
+            for r in self._traces.related(uid, NPMI_K):
+                v = self.corpus.unit_of(r.id)
+                if v is not None and v != uid and r.npmi > found.get(v, 0.0):
+                    found[v] = r.npmi
+            self._cooccurring[uid] = found
+        return self._cooccurring[uid]
+
+
+# --------------------------------------------------------------------- methods
+
+
+class Retriever:
+    """Every method, over one indexed (and possibly traced) workspace."""
+
+    METHODS = ("grep", "bm25", "bm25+static", "bm25+observed", "bm25+npmi")
+
+    def __init__(self, root: Path, store: Store) -> None:
+        self.corpus = Corpus(root, store)
+        self.bm25 = BM25(self.corpus.tokens)
+        self.graph = UnitGraph(store, self.corpus)
+
+    def scores(self, method: str, query: str) -> dict[str, float]:
+        tokens = tokenize(query)
+        if method == "grep":
+            return grep_scores(self.corpus, tokens)
+        lexical = self.bm25.scores(tokens)
+        neighbours = {
+            "bm25": None,
+            "bm25+static": self.graph.static_of,
+            "bm25+observed": self.graph.observed_of,
+            "bm25+npmi": self.graph.cooccurring_of,
+        }
+        if method not in neighbours:
+            raise ValueError(f"unknown method {method!r} (expected one of {self.METHODS})")
+        return lexical if neighbours[method] is None else expand(lexical, neighbours[method])
+
+    def ranking(self, method: str, query: str) -> list[str]:
+        return rank(self.corpus, self.scores(method, query))
