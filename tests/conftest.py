@@ -75,7 +75,9 @@ TESTS_V2 = (
 
 class TestSpaces:
     def test_total_spaces(self):
-        assert total("1, 2") == 3
+        from pkg.core import parse
+
+        assert parse("1, 2") == ["1", "2"]  # fails before the fix
 """
 )
 

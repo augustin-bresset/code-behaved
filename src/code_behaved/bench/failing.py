@@ -1,0 +1,193 @@
+"""The failing-test regime: run the tests a fix added on the code before it.
+
+A fix usually ships the test that exposes its bug. Laid over the base commit
+(test files only; the source stays as it was), that test should fail: an
+execution of the bug. Its trace says what ran while things went wrong, which
+is what spectrum-based fault localization and the behavioral graphs can use.
+The workspace's own test files are restored afterwards.
+
+This is the regime of a bug that comes with a way to reproduce it. The test
+is written with the fix in mind, as in the fault-localization literature
+(Defects4J's "triggering tests"), so it is an optimistic reproduction.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from ..graph.behavioral import TraceIndex
+from ..graph.build import FrameMapper
+from ..store import STATE_DIR, Store
+from ..tracing.records import outcomes_path, read_trace
+from ..tracing.runner import run_pytest
+from .corpus import Corpus
+from .fusion import GRAPHS, fuse, normalise, votes
+from .mine import changed_files, is_test_path
+from .retrieval import Retriever
+from .tasks import Task
+from .text import tokenize
+
+REPRO = "repro.json"
+METHODS = (
+    "bm25",
+    "bm25+fusion-all",
+    "sbfl",
+    "bm25+sbfl",
+    "fusion+sbfl",
+    "sbfl+graphs",
+    "bm25+sbfl+graphs",
+)
+
+
+# ---------------------------------------------------------------- reproduce
+
+
+def read_repro(ws: Path) -> dict | None:
+    path = ws / STATE_DIR / REPRO
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def reproduce(task: Task, ws: Path, python: str) -> dict:
+    """Run the fix's tests on the base code under the tracer (cached)."""
+    cached = read_repro(ws)
+    if cached is not None:
+        return cached
+    result: dict = {"exit": None, "tests": {}}
+    if not task.fix_tests:
+        result["reason"] = "the fix adds no test"
+    else:
+        result.update(_run_fix_tests(task, ws, python))
+    (ws / STATE_DIR / REPRO).write_text(json.dumps(result))
+    return result
+
+
+def _run_fix_tests(task: Task, ws: Path, python: str) -> dict:
+    repo = Path(task.repo_path)
+    overlay = [
+        c.new_path
+        for c in changed_files(repo, task.base_commit, task.fix_commit)
+        if c.new_path and is_test_path(c.new_path)
+    ]
+    backups: dict[str, bytes | None] = {}
+    out = ws / STATE_DIR / "repro-trace.jsonl"
+    try:
+        for path in overlay:
+            target = ws / path
+            backups[path] = target.read_bytes() if target.exists() else None
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(
+                subprocess.run(
+                    ["git", "-C", str(repo), "show", f"{task.fix_commit}:{path}"],
+                    capture_output=True,
+                    check=True,
+                ).stdout
+            )
+        args = (*task.fix_tests, "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors")
+        code = run_pytest(ws, out, python, args, log=ws / STATE_DIR / "repro.log")
+        tests: dict[str, dict] = {}
+        if out.exists():
+            outcomes = json.loads(outcomes_path(out).read_text())
+            nodes = _nodes_per_test(ws, out)
+            for nodeid in outcomes.keys() | nodes.keys():
+                tests[nodeid] = {
+                    "outcome": outcomes.get(nodeid, "unknown"),
+                    "nodes": sorted(nodes.get(nodeid, ())),
+                }
+        return {"exit": code, "tests": tests}
+    finally:
+        for path, data in backups.items():
+            if data is None:
+                (ws / path).unlink(missing_ok=True)
+            else:
+                (ws / path).write_bytes(data)
+        out.unlink(missing_ok=True)
+        outcomes_path(out).unlink(missing_ok=True)
+
+
+def _nodes_per_test(ws: Path, trace: Path) -> dict[str, set[str]]:
+    store = Store.open(ws)
+    try:
+        header, records = read_trace(trace)
+        resolve = FrameMapper(ws.resolve(), store, header.repo_root)
+        nodes: dict[str, set[str]] = defaultdict(set)
+        for record in records:
+            ends = {resolve(record.caller), resolve(record.callee)} - {None}
+            for workload in record.per_workload():
+                nodes[workload] |= ends
+        return nodes
+    finally:
+        store.close()
+
+
+# --------------------------------------------------------------------- sbfl
+
+
+def ochiai(failing: list[set[str]], passing: Counter[str]) -> dict[str, float]:
+    """Spectrum-based fault localization: a unit run by every failing test and
+    by few passing ones is suspect.
+    ``ef / sqrt(failing tests * (ef + ep))`` for units some failing test ran."""
+    ef: Counter[str] = Counter(u for units in failing for u in units)
+    return {u: n / math.sqrt(len(failing) * (n + passing[u])) for u, n in ef.items()}
+
+
+class FailingTests:
+    """The spectra of one task: units run by each failing test of the fix,
+    and how many passing tests (the base suite, plus the fix's tests that
+    already pass) run each unit."""
+
+    def __init__(self, repro: dict, store: Store, corpus: Corpus) -> None:
+        def units(nodes) -> set[str]:
+            return {u for n in nodes if (u := corpus.unit_of(n))}
+
+        tests = repro.get("tests", {})
+        self.failing = [units(t["nodes"]) for t in tests.values() if t["outcome"] == "failed"]
+        self.passing: Counter[str] = Counter()
+        failed = {
+            r[0] for r in store.conn.execute("SELECT id FROM traces WHERE outcome = 'failed'")
+        }
+        index = TraceIndex(store)
+        runs: dict[str, set[int]] = defaultdict(set)
+        for node, traces in index.traces_of.items():
+            if unit := corpus.unit_of(node):
+                runs[unit] |= traces - failed
+        self.passing.update({u: len(t) for u, t in runs.items()})
+        for t in tests.values():
+            if t["outcome"] == "passed":
+                self.passing.update(units(t["nodes"]))
+
+    def __bool__(self) -> bool:
+        return bool(self.failing) and any(self.failing)
+
+    def executed(self) -> set[str]:
+        return set().union(*self.failing) if self.failing else set()
+
+    def scores(self) -> dict[str, float]:
+        return ochiai(self.failing, self.passing)
+
+
+def rank_scores(retriever: Retriever, spectra: FailingTests, method: str, query: str) -> dict:
+    """Scores of a failing-test method: text, spectra, and graphs seeded by either."""
+    if method in ("bm25", "bm25+fusion-all"):
+        return retriever.scores(method, query)
+    suspect = normalise(spectra.scores())
+    if method == "sbfl":
+        return suspect
+    lexical = normalise(retriever.bm25.scores(tokenize(query)))
+    both = _add(lexical, suspect)
+    if method == "bm25+sbfl":
+        return both
+    if method == "fusion+sbfl":
+        return _add(normalise(retriever.scores("bm25+fusion-all", query)), suspect)
+    base = suspect if method == "sbfl+graphs" else normalise(both)
+    if method not in ("sbfl+graphs", "bm25+sbfl+graphs"):
+        raise ValueError(f"unknown method {method!r} (expected one of {METHODS})")
+    received = votes(base, retriever.graph.neighbourhoods(), GRAPHS)
+    return fuse(base, received, dict.fromkeys(GRAPHS, 1.0))
+
+
+def _add(a: dict[str, float], b: dict[str, float]) -> dict[str, float]:
+    return {u: a.get(u, 0.0) + b.get(u, 0.0) for u in a.keys() | b.keys()}

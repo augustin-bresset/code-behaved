@@ -13,6 +13,9 @@ from ..graph import build
 from ..store import STATE_DIR, Store
 from ..tracing.records import outcomes_path
 from ..tracing.runner import default_python, run_pytest
+from . import failing
+from .corpus import rank
+from .failing import FailingTests, read_repro
 from .fusion import Sample, cross_validate
 from .history import ancestors, unit_history
 from .metrics import bootstrap, evaluate
@@ -119,6 +122,8 @@ def prepare(
 
 # ---------------------------------------------------------------------- run
 
+FAILING = "+test"  # suffix of the failing-test regimes: "masked+test"...
+FAILING_BASELINE = "sbfl"
 CV_METHOD = "bm25+fusion-cv"  # weights learned on the other folds' tasks
 METHODS = (*Retriever.METHODS, CV_METHOD)
 _NEEDS_TRACES = {"bm25+observed", "bm25+npmi", "bm25+fusion-behavior", "bm25+fusion-all"}
@@ -157,18 +162,24 @@ def run(
             }
             for task in group:
                 gold = set(task.gold)
-                rows.append(
-                    {
-                        "kind": "task",
-                        "task": task.id,
-                        "gold": len(gold),
-                        "unreachable": len(gold - retriever.corpus.units.keys()),
-                        "gold_executed": len(gold & executed) / len(gold),
-                        "leaky": task.leaky,
-                        "traced": bool(status.get("traced")),
-                        "units": len(retriever.corpus),
-                    }
-                )
+                task_row = {
+                    "kind": "task",
+                    "task": task.id,
+                    "gold": len(gold),
+                    "unreachable": len(gold - retriever.corpus.units.keys()),
+                    "gold_executed": len(gold & executed) / len(gold),
+                    "leaky": task.leaky,
+                    "traced": bool(status.get("traced")),
+                    "units": len(retriever.corpus),
+                }
+                rows.append(task_row)
+                repro = read_repro(ws)
+                if repro is not None and status.get("traced"):
+                    spectra = FailingTests(repro, store, retriever.corpus)
+                    task_row["reproduced"] = bool(spectra)
+                    if spectra:
+                        task_row["gold_in_failing"] = len(gold & spectra.executed()) / len(gold)
+                        rows += _failing_rows(task, retriever, spectra, gold, regimes)
                 for regime in regimes:
                     query = task.query(regime)
                     if status.get("traced"):
@@ -239,6 +250,68 @@ def _reach(task_id: str, regime: str, retriever: Retriever, query: str, gold: se
     }
 
 
+def _failing_rows(
+    task: Task, retriever: Retriever, spectra: FailingTests, gold: set[str], regimes: list[str]
+) -> list[dict]:
+    """The failing-test regime, for each text query but the leaky raw message."""
+    rows = []
+    for regime in regimes:
+        if regime == "message":
+            continue
+        query = task.query(regime)
+        for method in failing.METHODS:
+            ranking = rank(retriever.corpus, failing.rank_scores(retriever, spectra, method, query))
+            position = {uid: i + 1 for i, uid in enumerate(ranking)}
+            rows.append(
+                {
+                    "kind": "result",
+                    "task": task.id,
+                    "regime": f"{regime}{FAILING}",
+                    "method": method,
+                    **evaluate(ranking, gold, retriever.corpus),
+                    "gold_ranks": {g: position.get(g) for g in sorted(gold)},
+                }
+            )
+    return rows
+
+
+def reproduce(
+    tasks: list[Task],
+    workdir: Path,
+    *,
+    python: str | None = None,
+    jobs: int = 1,
+    echo: Callable[[str], None] = print,
+) -> list[dict]:
+    """Run each fix's tests on its (prepared) base commit, ``jobs`` at a time."""
+    todo = []
+    for task in tasks:
+        ws = workspace(workdir, task.repo, task.base_commit)
+        if not read_status(ws):
+            raise FileNotFoundError(f"{ws} is not prepared (run `code-behaved-bench prepare`)")
+        todo.append((task, ws, python or default_python(Path(task.repo_path))))
+    results: dict[str, dict] = {}
+
+    def done(task: Task, result: dict) -> None:
+        results[task.id] = result
+        failed = sum(t["outcome"] == "failed" for t in result["tests"].values())
+        detail = result.get("reason") or f"{failed}/{len(result['tests'])} fix tests fail"
+        echo(f"[{len(results)}/{len(todo)}] {task.id}: {detail}")
+
+    if jobs <= 1:
+        for task, ws, interpreter in todo:
+            done(task, failing.reproduce(task, ws, interpreter))
+    else:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            futures = {
+                pool.submit(failing.reproduce, task, ws, interpreter): task
+                for task, ws, interpreter in todo
+            }
+            for future in as_completed(futures):
+                done(futures[future], future.result())
+    return [results[t.id] for t in tasks]
+
+
 def write_rows(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -272,7 +345,18 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
     by = defaultdict(dict)  # (regime, method) -> task -> row
     for r in results:
         by[r["regime"], r["method"]][r["task"]] = r
-    regimes = [g for g in REGIMES if any(k[0] == g for k in by)]
+    order = [*REGIMES, *(f"{g}{FAILING}" for g in REGIMES)]
+    regimes = [g for g in order if any(k[0] == g for k in by)]
+    reproduced = [t for t in tasks if t.get("reproduced")]
+    if reproduced:
+        lines[-1:-1] = [
+            f"**Failing-test regime**: the fix's tests fail on the base code for "
+            f"{len(reproduced)} of {n} tasks; those failing tests run "
+            f"{sum(t['gold_in_failing'] for t in reproduced) / len(reproduced):.0%} of the "
+            f"gold units. Its sections pair methods against {FAILING_BASELINE}, the classic "
+            "spectrum-based fault localization.",
+            "",
+        ]
     methods = list(dict.fromkeys(r["method"] for r in results))
     for regime in regimes:
         # Means over the tasks every method answered, so rows are comparable.
@@ -291,12 +375,13 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
                     f"{mean:.2f} [{low:.2f}, {high:.2f}]" if col in KEY else f"{mean:.2f}"
                 )
             lines.append(f"| {method} | " + " | ".join(values) + " |")
-        base = by.get((regime, baseline))
+        against = FAILING_BASELINE if regime.endswith(FAILING) else baseline
+        base = by.get((regime, against))
         if base:
-            lines += ["", f"Paired against {baseline} (Δ mean [95% CI], wins/ties/losses):", ""]
+            lines += ["", f"Paired against {against} (Δ mean [95% CI], wins/ties/losses):", ""]
             for method in methods:
                 cells = by.get((regime, method))
-                if method == baseline or not cells:
+                if method == against or not cells:
                     continue
                 shared = sorted(cells.keys() & base.keys())
                 parts = []

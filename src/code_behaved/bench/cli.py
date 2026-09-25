@@ -74,6 +74,18 @@ def prepare(
     click.echo(f"{len(statuses)} workspaces ready, {traced} traced")
 
 
+@main.command("reproduce")
+@click.argument("tasks", type=_FILE)
+@click.option("--python", help="Interpreter for the tests [default: REPO/.venv/bin/python].")
+@click.option("-j", "--jobs", default=1, show_default=True, help="Tasks reproduced at once.")
+@_WORKDIR
+def reproduce_command(tasks: Path, python: str | None, jobs: int, workdir: Path) -> None:
+    """Run each fix's tests on the code before the fix, under the tracer (cached)."""
+    results = bench.reproduce(read_tasks(tasks), workdir, python=python, jobs=jobs, echo=click.echo)
+    failing = sum(any(t["outcome"] == "failed" for t in r["tests"].values()) for r in results)
+    click.echo(f"{failing} of {len(results)} tasks reproduced by a failing test")
+
+
 @main.command("run")
 @click.argument("tasks", type=_FILE)
 @click.option("-o", "--output", type=_FILE, required=True, help="Results JSONL to write.")
