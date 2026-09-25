@@ -96,9 +96,52 @@ The differences:
 
 Most of the missed third is protocol calls with no call syntax (`len(x)` → `__len__`, `x[i]` → `__getitem__`) and property reads on receivers of unknown type. There is also real runtime dispatch, such as loader classes picked from a registry and argparse `set_defaults(func=...)`. The traces supply both.
 
+## Evaluation: does behavior help find the right code?
+
+`code-behaved-bench` measures **localization**: given the description of a bug fix and the code *before* the fix, how early does a method rank the functions the fix changed?
+
+```bash
+code-behaved-bench mine ~/dev/apairo/apairo -o bench/apairo/tasks.jsonl   # fix commits -> tasks
+code-behaved-bench prepare bench/apairo/tasks.jsonl                         # checkout, index, trace each parent
+code-behaved-bench run bench/apairo/tasks.jsonl -o results.jsonl           # rank, score, report
+```
+
+**Tasks.** Every commit whose subject matches `^fix` becomes a task, seen from its parent commit. The parent's tree is extracted with `git archive`, so the mined repository isn't touched. The gold answer is every function, method or class body the diff touches there. Nested functions count as their enclosing function, and functions the fix creates don't count, since they don't exist yet. The tests the fix adds are recorded for later regimes but are never gold.
+
+**Query regimes.** The query comes in three forms, because commit messages leak the answer:
+- `title`: the subject alone, like an issue title.
+- `masked`: the whole message, with backticked code and code-shaped identifiers of the project hidden. Plain words stay, even when they're function names.
+- `message`: the raw message. It's an upper bound, since it often names the function it changes.
+
+**Methods.**
+- `grep`: counts the distinct query words a unit contains.
+- `bm25`: lexical ranking over each unit's source.
+- The three graph methods use one rule, so that only the graph differs. The top 20 BM25 hits pull their neighbours up by `0.5 × edge weight × seed score`, taking the max over seeds rather than the sum. The graphs are:
+  - `bm25+static`: predicted call edges (exact 1, heuristic 0.5).
+  - `bm25+observed`: calls seen while the parent's tests ran.
+  - `bm25+npmi`: units that run in the same tests (NPMI > 0).
+
+**Metrics.**
+- `acc@k`: all gold units are in the top k.
+- `recall@k`, MRR.
+- `recall@Ntok`: the gold units an agent finds by reading the ranking in order until N tokens are spent.
+- `file_acc@1`.
+
+Means come with bootstrap 95 % intervals. Each method is paired against BM25 per task: Δ with its interval, plus wins/ties/losses.
+
+A **reach diagnostic** looks at the gold units BM25 leaves out of its top 10. It counts how many each graph reaches in one hop from the seeds, among how many new candidates, and compares that with a random draw. This bounds what any expansion rule over that graph could recover.
+
+**First run, apairo (53 tasks, [details](bench/apairo/README.md)).**
+- BM25 beats grep.
+- Every graph expansion adds a few points of recall within a token budget, but none is significant at n = 52.
+- The call graphs and co-occurrence all point to missed gold about 3.5× better than random. At equal candidate budget, co-occurrence doesn't beat the static call graph.
+- Only 66 % of the gold runs in the tests.
+
+The regime where behavior should matter most is still to come: a failing test, compared against spectrum-based fault localization.
+
 ## Limitations (v0.1)
 
-- **Python only.** No MCP server or retrieval benchmark yet.
+- **Python only.** No MCP server yet.
 - **Coverage is honest, not complete.** A missing dynamic edge means the tests never took that path, not that it's dead code.
 - **Threads, asyncio tasks and subprocesses.** Calls are attributed to the nearest project frame of the thread that ran them. Code in subprocesses, including pytest-xdist workers, isn't traced.
 - **The static pass doesn't infer types.** Receivers other than `self`, `cls` or `Cls(...)` fall back to name matching.
