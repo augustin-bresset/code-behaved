@@ -59,6 +59,12 @@ def outcomes_path(trace: Path) -> Path:
     return trace.with_suffix(".outcomes.json")
 
 
+def failures_path(trace: Path) -> Path:
+    """Call stacks of the failing tests (nodeid -> [[path, qualname, line], ...],
+    outermost frame first), as a bug report's traceback would show them."""
+    return trace.with_suffix(".failures.json")
+
+
 def write_trace(path: Path, header: TraceHeader, records: Iterable[CallRecord]) -> int:
     n = 0
     with path.open("w", encoding="utf-8") as fh:

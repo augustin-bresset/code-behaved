@@ -122,12 +122,13 @@ def test_outcomes_are_recorded_and_stored(toyrepo: Path):
 
     from code_behaved.graph import build
     from code_behaved.store import Store
-    from code_behaved.tracing.records import outcomes_path
+    from code_behaved.tracing.records import failures_path, outcomes_path
     from code_behaved.tracing.runner import run_pytest
 
     (toyrepo / "tests" / "test_broken.py").write_text(
         "from toypkg.helpers import scale\n\n"
         "def test_broken():\n    assert scale(1) == 3\n\n"
+        "def test_crash():\n    from toypkg.registry import dispatch\n    dispatch('nope', 1)\n\n"
         "import pytest\n\n@pytest.mark.skip\ndef test_skipped():\n    pass\n"
     )
     build.index(toyrepo)
@@ -137,6 +138,10 @@ def test_outcomes_are_recorded_and_stored(toyrepo: Path):
     assert outcomes["tests/test_broken.py::test_broken"] == "failed"
     assert outcomes["tests/test_broken.py::test_skipped"] == "skipped"
     assert outcomes["tests/test_misc.py::test_dispatch"] == "passed"
+    stacks = json.loads(failures_path(out).read_text())
+    crash = [qualname for _, qualname, _ in stacks["tests/test_broken.py::test_crash"]]
+    assert crash[-2:] == ["test_crash", "dispatch"]  # outermost first, raised in dispatch
+    assert [q for _, q, _ in stacks["tests/test_broken.py::test_broken"]][-1] == "test_broken"
     build.ingest(toyrepo, out)
     store = Store.open(toyrepo)
     stored = dict(store.conn.execute("SELECT name, outcome FROM traces"))

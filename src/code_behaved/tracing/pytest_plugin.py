@@ -17,10 +17,11 @@ from pathlib import Path
 import pytest
 
 from .monitor import Collector
-from .records import outcomes_path
+from .records import failures_path, outcomes_path
 
 _collector: Collector | None = None
 _outcomes: dict[str, str] = {}
+_failures: dict[str, list[list]] = {}
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -44,6 +45,25 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
         _collector.set_workload(None)
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
+    """Keep the call stack of the first exception a test raises (its traceback)."""
+    excinfo = call.excinfo
+    if (
+        _collector is not None
+        and excinfo is not None
+        and not excinfo.errisinstance(pytest.skip.Exception)
+        and item.nodeid not in _failures
+    ):
+        frames, tb = [], excinfo.tb
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            frames.append([code.co_filename, code.co_qualname, tb.tb_lineno])
+            tb = tb.tb_next
+        _failures[item.nodeid] = frames
+    yield
+
+
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     """failed if any phase failed, else skipped if skipped, else passed."""
     if _collector is None:
@@ -65,6 +85,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     _collector.write(out)
     outcomes_path(out).write_text(json.dumps(_outcomes, indent=0, sort_keys=True))
+    failures_path(out).write_text(json.dumps(_failures))
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
