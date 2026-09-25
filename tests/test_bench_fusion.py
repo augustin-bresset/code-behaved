@@ -41,3 +41,26 @@ def test_fusion_methods(traced_repo: Path):
     double = "toypkg.registry:double"
     assert double not in received["static"] and received["observed"][double] > 0
     store.close()
+
+
+def test_learning_silences_a_misleading_graph(traced_repo: Path):
+    """A graph that always points at the wrong unit must get weight 0."""
+    from code_behaved.bench.corpus import Corpus
+    from code_behaved.bench.fusion import Sample, cross_validate, learn
+
+    store = Store.open(traced_repo)
+    corpus = Corpus(traced_repo, store)
+    store.close()
+    units = list(corpus.units)
+    samples = []
+    for i, gold in enumerate(units[:10]):
+        wrong = units[(i + 5) % len(units)]
+        base = {units[(i + 1) % len(units)]: 1.0}  # a lexical hit that is not gold
+        received = {"good": {gold: 1.0}, "bad": {wrong: 3.0}}
+        samples.append(Sample(f"t{i}", base, received, {gold}, corpus))
+    weights, _ = learn(samples, graphs=("good", "bad"))
+    assert weights["bad"] == 0.0 and weights["good"] > 0
+    rankings, learned = cross_validate(samples)
+    assert set(rankings) == {s.task for s in samples} and len(learned) == 5
+    for s in samples:  # gold right after the lexical hit, at worst
+        assert rankings[s.task].index(next(iter(s.gold))) <= 1

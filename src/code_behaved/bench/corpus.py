@@ -63,6 +63,7 @@ class Corpus:
                 end = min(end, first_member[r["id"]] - 1)
             text = "\n".join(sources[r["file"]][r["line_start"] - 1 : end])
             self.units[r["id"]] = Unit(r["id"], r["type"], r["file"], r["line_start"], end, text)
+        self.order = {uid: i for i, uid in enumerate(self.units)}
         self.tokens: dict[str, Counter[str]] = {
             uid: Counter(tokenize(f"{u.file} {uid.replace(':', ' ')} {u.text}"))
             for uid, u in self.units.items()
@@ -74,3 +75,8 @@ class Corpus:
     def unit_of(self, node_id: str) -> str | None:
         uid = unit_id(node_id)
         return uid if uid in self.units else None
+
+
+def rank(corpus: Corpus, scores: dict[str, float]) -> list[str]:
+    """Every unit, best first; unscored units keep corpus order at the end."""
+    return sorted(corpus.units, key=lambda uid: (-scores.get(uid, 0.0), corpus.order[uid]))

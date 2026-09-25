@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..graph.behavioral import TraceIndex
 from ..store import Store
-from .corpus import Corpus
+from .corpus import Corpus, rank
 from .fusion import GRAPHS, VARIANTS, Votes, fuse, normalise, votes
 from .history import cochange_graph, unit_keys
 from .text import tokenize
@@ -49,12 +49,6 @@ def grep_scores(corpus: Corpus, query: list[str]) -> dict[str, float]:
     return {
         uid: float(hits) for uid, tf in corpus.tokens.items() if (hits := len(terms & tf.keys()))
     }
-
-
-def rank(corpus: Corpus, scores: dict[str, float]) -> list[str]:
-    """Every unit, best first; unscored units keep corpus order at the end."""
-    order = {uid: i for i, uid in enumerate(corpus.units)}
-    return sorted(corpus.units, key=lambda uid: (-scores.get(uid, 0.0), order[uid]))
 
 
 # ------------------------------------------------------------ graph expansion

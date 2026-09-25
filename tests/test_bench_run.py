@@ -6,8 +6,7 @@ from click.testing import CliRunner
 
 from code_behaved.bench.cli import main
 from code_behaved.bench.mine import mine
-from code_behaved.bench.retrieval import Retriever
-from code_behaved.bench.run import prepare, report, run
+from code_behaved.bench.run import METHODS, prepare, report, run
 from code_behaved.bench.tasks import REGIMES
 
 
@@ -27,7 +26,9 @@ def test_prepare_run_report(history: Path, tmp_path: Path):
     # gold is parse (run by test_total) and Store (never run)
     assert task["gold"] == 2 and task["gold_executed"] == 0.5 and task["unreachable"] == 0
     results = [r for r in rows if r["kind"] == "result"]
-    assert len(results) == len(REGIMES) * len(Retriever.METHODS)
+    assert len(results) == len(REGIMES) * len(METHODS)
+    weights = [r for r in rows if r["kind"] == "weights"]
+    assert {w["regime"] for w in weights} == set(REGIMES)  # one task: a single fold
     reach = [r for r in rows if r["kind"] == "reach"]
     assert len(reach) == len(REGIMES)
     assert set(reach[0]["graphs"]) == {
@@ -46,6 +47,7 @@ def test_prepare_run_report(history: Path, tmp_path: Path):
     assert "**1 tasks**" in text and "### Query: masked" in text
     assert "- bm25+npmi:" in text  # paired against bm25
     assert "| npmi top5 |" in text  # reach diagnostic
+    assert "Fusion weights learned by bm25+fusion-cv" in text
 
 
 def test_untraced_workspaces_skip_dynamic_methods(history: Path, tmp_path: Path):

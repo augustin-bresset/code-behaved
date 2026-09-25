@@ -9,7 +9,6 @@ import click
 
 from . import run as bench
 from .mine import DEFAULT_PATTERN, mine
-from .retrieval import Retriever
 from .tasks import REGIMES, read_tasks, write_tasks
 
 
@@ -68,7 +67,7 @@ def prepare(tasks: Path, python: str | None, no_trace: bool, workdir: Path) -> N
 @main.command("run")
 @click.argument("tasks", type=_FILE)
 @click.option("-o", "--output", type=_FILE, required=True, help="Results JSONL to write.")
-@click.option("-m", "--method", "methods", multiple=True, type=click.Choice(Retriever.METHODS))
+@click.option("-m", "--method", "methods", multiple=True, type=click.Choice(bench.METHODS))
 @click.option("-r", "--regime", "regimes", multiple=True, type=click.Choice(REGIMES))
 @_WORKDIR
 def run_command(
@@ -78,7 +77,7 @@ def run_command(
     rows = bench.run(
         read_tasks(tasks),
         workdir,
-        methods=methods or Retriever.METHODS,
+        methods=methods or bench.METHODS,
         regimes=regimes or REGIMES,
     )
     bench.write_rows(output, rows)

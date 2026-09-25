@@ -11,6 +11,7 @@ from pathlib import Path
 from ..graph import build
 from ..store import STATE_DIR, Store
 from ..tracing.runner import default_python, run_pytest
+from .fusion import Sample, cross_validate
 from .history import ancestors, unit_history
 from .metrics import bootstrap, evaluate
 from .mine import checkout, workspace
@@ -92,6 +93,8 @@ def prepare(
 
 # ---------------------------------------------------------------------- run
 
+CV_METHOD = "bm25+fusion-cv"  # weights learned on the other folds' tasks
+METHODS = (*Retriever.METHODS, CV_METHOD)
 _NEEDS_TRACES = {"bm25+observed", "bm25+npmi", "bm25+fusion-behavior", "bm25+fusion-all"}
 
 
@@ -99,13 +102,14 @@ def run(
     tasks: list[Task],
     workdir: Path,
     *,
-    methods: Iterable[str] = Retriever.METHODS,
+    methods: Iterable[str] = METHODS,
     regimes: Iterable[str] = REGIMES,
 ) -> list[dict]:
     """One ``task`` row per task, one ``result`` row per (task, regime, method)."""
     methods, regimes = list(methods), list(regimes)
     rows: list[dict] = []
     histories: dict[str, dict[str, list[str]]] = {}
+    samples: dict[str, list[Sample]] = defaultdict(list)  # regime -> fusion inputs
     for ws, group in _by_workspace(tasks, workdir).items():
         status = read_status(ws)
         if not status:
@@ -142,7 +146,13 @@ def run(
                     query = task.query(regime)
                     if status.get("traced"):
                         rows.append(_reach(task.id, regime, retriever, query, gold))
+                        if CV_METHOD in methods:
+                            base, received = retriever.fusion_inputs(query)
+                            sample = Sample(task.id, base, received, gold, retriever.corpus)
+                            samples[regime].append(sample)
                     for method in methods:
+                        if method == CV_METHOD:
+                            continue
                         if method in _NEEDS_TRACES and not status.get("traced"):
                             continue
                         ranking = retriever.ranking(method, query)
@@ -159,6 +169,22 @@ def run(
                         )
         finally:
             store.close()
+    for regime, group in samples.items():
+        rankings, learned = cross_validate(group)
+        for s in group:
+            ranking = rankings[s.task]
+            position = {uid: i + 1 for i, uid in enumerate(ranking)}
+            rows.append(
+                {
+                    "kind": "result",
+                    "task": s.task,
+                    "regime": regime,
+                    "method": CV_METHOD,
+                    **evaluate(ranking, s.gold, s.corpus),
+                    "gold_ranks": {g: position.get(g) for g in sorted(s.gold)},
+                }
+            )
+        rows += [{"kind": "weights", "regime": regime, **fold} for fold in learned]
     return rows
 
 
@@ -259,7 +285,30 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
                 lines.append(f"- {method}: " + "; ".join(parts))
         lines.append("")
         lines += _reach_table([r for r in rows if r["kind"] == "reach" and r["regime"] == regime])
+        lines += _weights_table(
+            [r for r in rows if r["kind"] == "weights" and r["regime"] == regime]
+        )
     return "\n".join(lines)
+
+
+def _weights_table(folds: list[dict]) -> list[str]:
+    if not folds:
+        return []
+    graphs = list(folds[0]["weights"])
+    lines = [
+        f"Fusion weights learned by {CV_METHOD} ({len(folds)} folds; each fold learns on the "
+        "others' tasks):",
+        "",
+        "| fold | " + " | ".join(graphs) + " | alpha |",
+        "|---" * (len(graphs) + 2) + "|",
+    ]
+    for f in folds:
+        cells = [f"{f['weights'][g]:g}" for g in graphs]
+        lines.append(f"| {f['fold']} | " + " | ".join(cells) + f" | {f['alpha']:g} |")
+    means = [sum(f["weights"][g] for f in folds) / len(folds) for g in graphs]
+    alpha = sum(f["alpha"] for f in folds) / len(folds)
+    lines.append("| mean | " + " | ".join(f"{m:.2f}" for m in means) + f" | {alpha:.2f} |")
+    return [*lines, ""]
 
 
 def _reach_table(reach: list[dict]) -> list[str]:
