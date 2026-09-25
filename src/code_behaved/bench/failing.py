@@ -22,7 +22,7 @@ from pathlib import Path
 from ..graph.behavioral import TraceIndex
 from ..graph.build import FrameMapper
 from ..store import STATE_DIR, Store
-from ..tracing.records import outcomes_path, read_trace
+from ..tracing.records import FramePoint, failures_path, outcomes_path, read_trace
 from ..tracing.runner import run_pytest
 from .corpus import Corpus
 from .fusion import GRAPHS, fuse, normalise, votes
@@ -32,6 +32,16 @@ from .tasks import Task
 from .text import tokenize
 
 REPRO = "repro.json"
+# With only the traceback of a crash, as a bug report would give it.
+STACK_METHODS = (
+    "bm25",
+    "bm25+fusion-all",
+    "stack",
+    "bm25+stack",
+    "bm25+stack+graphs",
+    "sbfl",
+    "bm25+sbfl",
+)
 METHODS = (
     "bm25",
     "bm25+fusion-all",
@@ -91,11 +101,12 @@ def _run_fix_tests(task: Task, ws: Path, python: str) -> dict:
         tests: dict[str, dict] = {}
         if out.exists():
             outcomes = json.loads(outcomes_path(out).read_text())
-            nodes = _nodes_per_test(ws, out)
+            nodes, stacks = _nodes_per_test(ws, out)
             for nodeid in outcomes.keys() | nodes.keys():
                 tests[nodeid] = {
                     "outcome": outcomes.get(nodeid, "unknown"),
                     "nodes": sorted(nodes.get(nodeid, ())),
+                    "stack": stacks.get(nodeid, []),
                 }
         return {"exit": code, "tests": tests}
     finally:
@@ -104,11 +115,13 @@ def _run_fix_tests(task: Task, ws: Path, python: str) -> dict:
                 (ws / path).unlink(missing_ok=True)
             else:
                 (ws / path).write_bytes(data)
-        out.unlink(missing_ok=True)
-        outcomes_path(out).unlink(missing_ok=True)
+        for path in (out, outcomes_path(out), failures_path(out)):
+            path.unlink(missing_ok=True)
 
 
-def _nodes_per_test(ws: Path, trace: Path) -> dict[str, set[str]]:
+def _nodes_per_test(ws: Path, trace: Path) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+    """Nodes each test ran, and each failing test's stack as node ids
+    (outermost first; frames outside the project dropped)."""
     store = Store.open(ws)
     try:
         header, records = read_trace(trace)
@@ -118,7 +131,12 @@ def _nodes_per_test(ws: Path, trace: Path) -> dict[str, set[str]]:
             ends = {resolve(record.caller), resolve(record.callee)} - {None}
             for workload in record.per_workload():
                 nodes[workload] |= ends
-        return nodes
+        stacks: dict[str, list[str]] = {}
+        sidecar = failures_path(trace)
+        for nodeid, frames in (json.loads(sidecar.read_text()) if sidecar.exists() else {}).items():
+            points = (FramePoint(str(p), str(q), int(n)) for p, q, n in frames)
+            stacks[nodeid] = [nid for nid in map(resolve, points) if nid is not None]
+        return nodes, stacks
     finally:
         store.close()
 
@@ -158,6 +176,14 @@ class FailingTests:
         for t in tests.values():
             if t["outcome"] == "passed":
                 self.passing.update(units(t["nodes"]))
+        # Project units on each failing test's stack, innermost first; empty
+        # when the test fails on its own assert (a wrong result, no crash).
+        self.stacks = []
+        for t in tests.values():
+            if t["outcome"] == "failed":
+                frames = [u for n in reversed(t.get("stack", [])) if (u := corpus.unit_of(n))]
+                if frames:
+                    self.stacks.append(list(dict.fromkeys(frames)))
 
     def __bool__(self) -> bool:
         return bool(self.failing) and any(self.failing)
@@ -168,11 +194,25 @@ class FailingTests:
     def scores(self) -> dict[str, float]:
         return ochiai(self.failing, self.passing)
 
+    def crashed(self) -> bool:
+        """A failing test raised inside project code: there is a traceback to read."""
+        return bool(self.stacks)
+
+    def stack_scores(self) -> dict[str, float]:
+        """1 for the frame that raised, 1/2 for its caller, and so on."""
+        scores: dict[str, float] = {}
+        for frames in self.stacks:
+            for depth, unit in enumerate(frames):
+                scores[unit] = max(scores.get(unit, 0.0), 1 / (depth + 1))
+        return scores
+
 
 def rank_scores(retriever: Retriever, spectra: FailingTests, method: str, query: str) -> dict:
     """Scores of a failing-test method: text, spectra, and graphs seeded by either."""
     if method in ("bm25", "bm25+fusion-all"):
         return retriever.scores(method, query)
+    if "stack" in method:
+        return _stack_scores(retriever, spectra, method, query)
     suspect = normalise(spectra.scores())
     if method == "sbfl":
         return suspect
@@ -187,6 +227,21 @@ def rank_scores(retriever: Retriever, spectra: FailingTests, method: str, query:
         raise ValueError(f"unknown method {method!r} (expected one of {METHODS})")
     received = votes(base, retriever.graph.neighbourhoods(), GRAPHS)
     return fuse(base, received, dict.fromkeys(GRAPHS, 1.0))
+
+
+def _stack_scores(retriever: Retriever, spectra: FailingTests, method: str, query: str) -> dict:
+    stack = spectra.stack_scores()
+    if method == "stack":
+        return stack
+    both = _add(normalise(retriever.bm25.scores(tokenize(query))), stack)
+    if method == "bm25+stack":
+        return both
+    if method != "bm25+stack+graphs":
+        raise ValueError(f"unknown method {method!r} (expected one of {STACK_METHODS})")
+    base = normalise(both)
+    return fuse(
+        base, votes(base, retriever.graph.neighbourhoods(), GRAPHS), dict.fromkeys(GRAPHS, 1)
+    )
 
 
 def _add(a: dict[str, float], b: dict[str, float]) -> dict[str, float]:

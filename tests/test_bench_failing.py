@@ -52,3 +52,29 @@ def test_a_fix_without_tests(history: Path, tmp_path: Path):
     assert result == {"exit": None, "tests": {}, "reason": "the fix adds no test"}
     [task] = [r for r in bench.run(tasks, workdir) if r["kind"] == "task"]
     assert task["reproduced"] is False
+
+
+def test_stack_scores(traced_repo: Path):
+    from code_behaved.bench.corpus import Corpus
+    from code_behaved.bench.failing import FailingTests
+    from code_behaved.store import Store
+
+    store = Store.open(traced_repo)
+    corpus = Corpus(traced_repo, store)
+    stack = [
+        "test_pipeline:test_run_double",  # tests are not units
+        "toypkg.api:run_pipeline",
+        "toypkg.registry:dispatch",
+        "toypkg.ranking:make_counter.<locals>.increment",  # folds into its function
+    ]
+    repro = {"tests": {"t::a": {"outcome": "failed", "nodes": stack[1:3], "stack": stack}}}
+    spectra = FailingTests(repro, store, corpus)
+    store.close()
+    assert spectra.crashed()
+    assert spectra.stack_scores() == pytest.approx(
+        {
+            "toypkg.ranking:make_counter": 1.0,  # raised here
+            "toypkg.registry:dispatch": 1 / 2,
+            "toypkg.api:run_pipeline": 1 / 3,
+        }
+    )

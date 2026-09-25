@@ -123,6 +123,7 @@ def prepare(
 # ---------------------------------------------------------------------- run
 
 FAILING = "+test"  # suffix of the failing-test regimes: "masked+test"...
+STACK = "+stack"  # ...and of the traceback-only ones, for crashes
 FAILING_BASELINE = "sbfl"
 CV_METHOD = "bm25+fusion-cv"  # weights learned on the other folds' tasks
 METHODS = (*Retriever.METHODS, CV_METHOD)
@@ -179,6 +180,7 @@ def run(
                     task_row["reproduced"] = bool(spectra)
                     if spectra:
                         task_row["gold_in_failing"] = len(gold & spectra.executed()) / len(gold)
+                        task_row["crashed"] = spectra.crashed()
                         rows += _failing_rows(task, retriever, spectra, gold, regimes)
                 for regime in regimes:
                     query = task.query(regime)
@@ -253,25 +255,32 @@ def _reach(task_id: str, regime: str, retriever: Retriever, query: str, gold: se
 def _failing_rows(
     task: Task, retriever: Retriever, spectra: FailingTests, gold: set[str], regimes: list[str]
 ) -> list[dict]:
-    """The failing-test regime, for each text query but the leaky raw message."""
+    """The failing-test regimes, for each text query but the leaky raw message:
+    the whole failing execution ("+test"), and only its traceback when the
+    test crashed in project code ("+stack")."""
     rows = []
     for regime in regimes:
         if regime == "message":
             continue
         query = task.query(regime)
-        for method in failing.METHODS:
-            ranking = rank(retriever.corpus, failing.rank_scores(retriever, spectra, method, query))
-            position = {uid: i + 1 for i, uid in enumerate(ranking)}
-            rows.append(
-                {
-                    "kind": "result",
-                    "task": task.id,
-                    "regime": f"{regime}{FAILING}",
-                    "method": method,
-                    **evaluate(ranking, gold, retriever.corpus),
-                    "gold_ranks": {g: position.get(g) for g in sorted(gold)},
-                }
-            )
+        cases = [(FAILING, failing.METHODS)]
+        if spectra.crashed():
+            cases.append((STACK, failing.STACK_METHODS))
+        for suffix, methods in cases:
+            for method in methods:
+                scores = failing.rank_scores(retriever, spectra, method, query)
+                ranking = rank(retriever.corpus, scores)
+                position = {uid: i + 1 for i, uid in enumerate(ranking)}
+                rows.append(
+                    {
+                        "kind": "result",
+                        "task": task.id,
+                        "regime": f"{regime}{suffix}",
+                        "method": method,
+                        **evaluate(ranking, gold, retriever.corpus),
+                        "gold_ranks": {g: position.get(g) for g in sorted(gold)},
+                    }
+                )
     return rows
 
 
@@ -345,7 +354,7 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
     by = defaultdict(dict)  # (regime, method) -> task -> row
     for r in results:
         by[r["regime"], r["method"]][r["task"]] = r
-    order = [*REGIMES, *(f"{g}{FAILING}" for g in REGIMES)]
+    order = [*REGIMES, *(f"{g}{FAILING}" for g in REGIMES), *(f"{g}{STACK}" for g in REGIMES)]
     regimes = [g for g in order if any(k[0] == g for k in by)]
     reproduced = [t for t in tasks if t.get("reproduced")]
     if reproduced:
@@ -354,7 +363,9 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
             f"{len(reproduced)} of {n} tasks; those failing tests run "
             f"{sum(t['gold_in_failing'] for t in reproduced) / len(reproduced):.0%} of the "
             f"gold units. Its sections pair methods against {FAILING_BASELINE}, the classic "
-            "spectrum-based fault localization.",
+            "spectrum-based fault localization. "
+            f"{sum(bool(t.get('crashed')) for t in reproduced)} of them crash inside project "
+            f"code: their traceback-only sections ({STACK}) pair methods against {baseline}.",
             "",
         ]
     methods = list(dict.fromkeys(r["method"] for r in results))
