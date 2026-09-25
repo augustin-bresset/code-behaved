@@ -41,6 +41,31 @@ code-behaved-bench report results.jsonl -o bench/apairo/report.md
    - Cut to its 5 best partners per seed, it is on par with the static call graph (×3.0–3.6 vs ×3.5–3.6).
 5. **A third of the gold is invisible to traces.** Only 66 % of gold units run in the base commit's tests.
 
+## Second run: multi-graph fusion
+
+Seven graphs:
+- structure: static calls, same class, same file, inheritance;
+- behavior: observed calls, NPMI co-occurrence;
+- history: git co-change before the base commit.
+
+Each votes for the neighbours of the top BM25 hits, with votes normalised by √degree. The votes **add up** across seeds and graphs.
+
+- **Fusing graphs is the first significant gain.** Each graph alone was not. With the masked query, recall@8ktok against BM25:
+
+  | method | Δ | wins/ties/losses |
+  |---|---|---|
+  | fusion-structure | +0.075 [+0.029, +0.131] | 10/42/1 |
+  | fusion-behavior | +0.053 [+0.020, +0.089] | 10/42/0 |
+  | fusion-all | +0.052 [+0.019, +0.088] | 10/41/1 |
+  | fusion-cv (weights learned on other folds) | **+0.078 [+0.031, +0.133]** | **12/40/0** |
+
+  The same holds with the raw message, and with the title for fusion-structure and fusion-all.
+- **Agreement is the mechanism.**
+  - By graph count: candidates reached by the 3 first graphs are gold at 3.4 % (×4.5 random), those reached by one graph at 1.4 %.
+  - By seed count: 6.6 % (×8.5) when pulled by 4+ seeds, 1.3 % by one seed.
+- **Learned weights vary from fold to fold**, and no graph is consistently silenced. 52 tasks do not identify a best mix, and equal weights do about as well.
+- **Behavior within fusion shifts the trade-off; it doesn't add on top.** Paired against fusion-structure, fusion-behavior raises MRR (+0.013 to +0.030) and lowers recall@8ktok (−0.015 to −0.024). None of it is significant. Co-change adds nothing measurable.
+
 ## Next
 
 - **The regime where behavior should matter: a failing test.** 41 of the 53 tasks record the tests the fix added. Running those at the base commit and ranking by what they execute is the dynamic anchor, and it must be compared with spectrum-based fault localization (SBFL, e.g. Ochiai), the classic baseline for it.

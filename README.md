@@ -139,6 +139,8 @@ A **reach diagnostic** looks at the gold units BM25 leaves out of its top 10. It
 
 The regime where behavior should matter most is still to come: a failing test, compared against spectrum-based fault localization.
 
+**Second run, multi-graph fusion.** Seven graphs (structure, behavior, git co-change) vote for the neighbours of the top BM25 hits, and their votes add up. This is the first significant gain: recall@8ktok +0.05 to +0.08 over BM25 with the masked query, and with weights cross-validated, 12 wins and 0 losses out of 52. Agreement between graphs and between seeds is what makes it work. Within the fusion, behavior trades a little budget recall for a better top of the ranking; nothing is significant yet.
+
 ## Limitations (v0.1)
 
 - **Python only.** No MCP server yet.
