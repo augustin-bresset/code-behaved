@@ -1,0 +1,97 @@
+"""code-behaved-bench: mine tasks, prepare workspaces, run methods, report."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import click
+
+from . import run as bench
+from .mine import DEFAULT_PATTERN, mine
+from .retrieval import Retriever
+from .tasks import REGIMES, read_tasks, write_tasks
+
+
+def _default_workdir() -> Path:
+    cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(cache) / "code-behaved" / "bench"
+
+
+_WORKDIR = click.option(
+    "--workdir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=_default_workdir,
+    show_default="~/.cache/code-behaved/bench",
+    help="Where base commits are checked out, indexed and traced.",
+)
+_FILE = click.Path(dir_okay=False, path_type=Path)
+
+
+@click.group()
+def main() -> None:
+    """Localization benchmark mined from a repository's fix history."""
+
+
+@main.command("mine")
+@click.argument("repo", type=click.Path(file_okay=False, path_type=Path))
+@click.option("-o", "--output", type=_FILE, required=True, help="Tasks JSONL to write.")
+@click.option("--pattern", default=DEFAULT_PATTERN, show_default=True, help="Subject regex.")
+@click.option("--limit", type=int, help="Stop after this many tasks.")
+@click.option("--name", help="Repository name in task ids [default: directory name].")
+@_WORKDIR
+def mine_command(
+    repo: Path, output: Path, pattern: str, limit: int | None, name: str | None, workdir: Path
+) -> None:
+    """Turn REPO's fix commits into tasks (gold = units the fix touched)."""
+    tasks, report = mine(repo, workdir, pattern=pattern, limit=limit, name=name)
+    write_tasks(output, tasks)
+    click.echo(f"{report.matched} matching commits -> {report.tasks} tasks in {output}")
+    for reason, n in sorted(report.skipped.items()):
+        click.echo(f"  skipped {n}: {reason}")
+
+
+@main.command()
+@click.argument("tasks", type=_FILE)
+@click.option("--python", help="Interpreter for the tests [default: REPO/.venv/bin/python].")
+@click.option("--no-trace", is_flag=True, help="Index only (static methods).")
+@_WORKDIR
+def prepare(tasks: Path, python: str | None, no_trace: bool, workdir: Path) -> None:
+    """Check out, index and trace the base commit of every task (cached)."""
+    statuses = bench.prepare(
+        read_tasks(tasks), workdir, python=python, trace=not no_trace, echo=click.echo
+    )
+    traced = sum(bool(s.get("traced")) for s in statuses)
+    click.echo(f"{len(statuses)} workspaces ready, {traced} traced")
+
+
+@main.command("run")
+@click.argument("tasks", type=_FILE)
+@click.option("-o", "--output", type=_FILE, required=True, help="Results JSONL to write.")
+@click.option("-m", "--method", "methods", multiple=True, type=click.Choice(Retriever.METHODS))
+@click.option("-r", "--regime", "regimes", multiple=True, type=click.Choice(REGIMES))
+@_WORKDIR
+def run_command(
+    tasks: Path, output: Path, methods: tuple[str, ...], regimes: tuple[str, ...], workdir: Path
+) -> None:
+    """Rank every unit for every task with every method; write metrics."""
+    rows = bench.run(
+        read_tasks(tasks),
+        workdir,
+        methods=methods or Retriever.METHODS,
+        regimes=regimes or REGIMES,
+    )
+    bench.write_rows(output, rows)
+    click.echo(bench.report(rows))
+
+
+@main.command("report")
+@click.argument("results", type=_FILE)
+@click.option("-o", "--output", type=_FILE, help="Also write the report there (Markdown).")
+@click.option("--baseline", default="bm25", show_default=True)
+def report_command(results: Path, output: Path | None, baseline: str) -> None:
+    """Aggregate a results file: means, bootstrap intervals, paired deltas."""
+    text = bench.report(bench.read_rows(results), baseline)
+    if output:
+        output.write_text(text)
+    click.echo(text)

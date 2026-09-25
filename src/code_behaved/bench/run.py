@@ -1,0 +1,224 @@
+"""Prepare workspaces, run every method on every task, aggregate a report."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from pathlib import Path
+
+from ..graph import build
+from ..store import STATE_DIR, Store
+from ..tracing.runner import default_python, run_pytest
+from .metrics import bootstrap, evaluate
+from .mine import checkout, workspace
+from .retrieval import Retriever
+from .tasks import REGIMES, Task
+
+STATUS = "bench-status.json"
+QUIET = ("-q", "-p", "no:cacheprovider")
+
+
+def _status_path(ws: Path) -> Path:
+    return ws / STATE_DIR / STATUS
+
+
+def read_status(ws: Path) -> dict:
+    path = _status_path(ws)
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def _by_workspace(tasks: Iterable[Task], workdir: Path) -> dict[Path, list[Task]]:
+    groups: dict[Path, list[Task]] = defaultdict(list)
+    for task in tasks:
+        groups[workspace(workdir, task.repo, task.base_commit)].append(task)
+    return groups
+
+
+# ------------------------------------------------------------------ prepare
+
+
+def prepare(
+    tasks: list[Task],
+    workdir: Path,
+    *,
+    python: str | None = None,
+    trace: bool = True,
+    echo: Callable[[str], None] = print,
+) -> list[dict]:
+    """Index (and trace) each base commit once; cached across calls."""
+    statuses = []
+    groups = _by_workspace(tasks, workdir)
+    for i, (ws, group) in enumerate(groups.items(), start=1):
+        task = group[0]
+        status = read_status(ws)
+        if status and (status.get("traced") or not trace):
+            statuses.append(status)
+            continue
+        started = time.monotonic()
+        checkout(Path(task.repo_path), task.base_commit, ws)
+        index = build.index(ws)
+        status = {"base": task.base_commit, "units": index.nodes, "traced": False}
+        if trace:
+            out = ws / STATE_DIR / "trace.jsonl"
+            interpreter = python or default_python(Path(task.repo_path))
+            code = run_pytest(ws, out, interpreter, QUIET, log=ws / STATE_DIR / "pytest.log")
+            status["pytest_exit"] = code
+            if out.exists():
+                report = build.ingest(ws, out)
+                status.update(
+                    traced=True,
+                    traces=report.traces,
+                    edges=report.edges,
+                    skipped=dict(report.skipped),
+                    dynamic_only=len(report.dynamic_only),
+                )
+        status["seconds"] = round(time.monotonic() - started, 1)
+        _status_path(ws).write_text(json.dumps(status, indent=2))
+        statuses.append(status)
+        echo(
+            f"[{i}/{len(groups)}] {task.base_commit[:12]}: "
+            + (
+                f"{status.get('traces', 0)} tests traced, pytest exit {status.get('pytest_exit')}"
+                if trace
+                else "indexed"
+            )
+            + f" ({status['seconds']}s)"
+        )
+    return statuses
+
+
+# ---------------------------------------------------------------------- run
+
+_NEEDS_TRACES = {"bm25+observed", "bm25+npmi"}
+
+
+def run(
+    tasks: list[Task],
+    workdir: Path,
+    *,
+    methods: Iterable[str] = Retriever.METHODS,
+    regimes: Iterable[str] = REGIMES,
+) -> list[dict]:
+    """One ``task`` row per task, one ``result`` row per (task, regime, method)."""
+    methods, regimes = list(methods), list(regimes)
+    rows: list[dict] = []
+    for ws, group in _by_workspace(tasks, workdir).items():
+        status = read_status(ws)
+        if not status:
+            raise FileNotFoundError(f"{ws} is not prepared (run `code-behaved-bench prepare`)")
+        store = Store.open(ws)
+        try:
+            retriever = Retriever(ws, store)
+            executed = {
+                retriever.corpus.unit_of(r[0])
+                for r in store.conn.execute("SELECT DISTINCT node_id FROM trace_nodes")
+            }
+            for task in group:
+                gold = set(task.gold)
+                rows.append(
+                    {
+                        "kind": "task",
+                        "task": task.id,
+                        "gold": len(gold),
+                        "unreachable": len(gold - retriever.corpus.units.keys()),
+                        "gold_executed": len(gold & executed) / len(gold),
+                        "leaky": task.leaky,
+                        "traced": bool(status.get("traced")),
+                        "units": len(retriever.corpus),
+                    }
+                )
+                for regime in regimes:
+                    query = task.query(regime)
+                    for method in methods:
+                        if method in _NEEDS_TRACES and not status.get("traced"):
+                            continue
+                        ranking = retriever.ranking(method, query)
+                        position = {uid: i + 1 for i, uid in enumerate(ranking)}
+                        rows.append(
+                            {
+                                "kind": "result",
+                                "task": task.id,
+                                "regime": regime,
+                                "method": method,
+                                **evaluate(ranking, gold, retriever.corpus),
+                                "gold_ranks": {g: position.get(g) for g in sorted(gold)},
+                            }
+                        )
+        finally:
+            store.close()
+    return rows
+
+
+def write_rows(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def read_rows(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+# ------------------------------------------------------------------- report
+
+COLUMNS = ("acc@1", "acc@5", "recall@10", "mrr", "recall@2ktok", "recall@8ktok", "file_acc@1")
+KEY = ("mrr", "recall@8ktok")  # with intervals, and paired against the baseline
+
+
+def report(rows: list[dict], baseline: str = "bm25") -> str:
+    tasks = [r for r in rows if r["kind"] == "task"]
+    results = [r for r in rows if r["kind"] == "result"]
+    n = len(tasks)
+    if not n:
+        return "no tasks\n"
+    lines = [
+        f"**{n} tasks** · gold units per task: mean {sum(t['gold'] for t in tasks) / n:.1f}"
+        f" · raw message names a gold unit: {sum(t['leaky'] for t in tasks) / n:.0%}"
+        f" · traced: {sum(t['traced'] for t in tasks) / n:.0%}"
+        f" · gold units executed by the tests: "
+        f"{sum(t['gold_executed'] for t in tasks) / n:.0%}"
+        f" · unreachable gold units: {sum(t['unreachable'] for t in tasks)}",
+        "",
+    ]
+    by = defaultdict(dict)  # (regime, method) -> task -> row
+    for r in results:
+        by[r["regime"], r["method"]][r["task"]] = r
+    regimes = [g for g in REGIMES if any(k[0] == g for k in by)]
+    methods = list(dict.fromkeys(r["method"] for r in results))
+    for regime in regimes:
+        lines += [f"### Query: {regime}", ""]
+        lines.append("| method | " + " | ".join(COLUMNS) + " |")
+        lines.append("|---" * (len(COLUMNS) + 1) + "|")
+        for method in methods:
+            cells = by.get((regime, method))
+            if not cells:
+                continue
+            values = []
+            for col in COLUMNS:
+                mean, low, high = bootstrap([row[col] for row in cells.values()])
+                values.append(
+                    f"{mean:.2f} [{low:.2f}, {high:.2f}]" if col in KEY else f"{mean:.2f}"
+                )
+            lines.append(f"| {method} | " + " | ".join(values) + " |")
+        base = by.get((regime, baseline))
+        if base:
+            lines += ["", f"Paired against {baseline} (Δ mean [95% CI], wins/ties/losses):", ""]
+            for method in methods:
+                cells = by.get((regime, method))
+                if method == baseline or not cells:
+                    continue
+                shared = sorted(cells.keys() & base.keys())
+                parts = []
+                for col in KEY:
+                    deltas = [cells[t][col] - base[t][col] for t in shared]
+                    mean, low, high = bootstrap(deltas)
+                    wins = sum(d > 1e-9 for d in deltas)
+                    losses = sum(d < -1e-9 for d in deltas)
+                    parts.append(
+                        f"{col} {mean:+.3f} [{low:+.3f}, {high:+.3f}] "
+                        f"{wins}/{len(deltas) - wins - losses}/{losses}"
+                    )
+                lines.append(f"- {method}: " + "; ".join(parts))
+        lines.append("")
+    return "\n".join(lines)

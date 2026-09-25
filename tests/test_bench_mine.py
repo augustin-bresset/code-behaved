@@ -1,8 +1,5 @@
-import subprocess
 import textwrap
 from pathlib import Path
-
-import pytest
 
 from code_behaved.bench.mine import (
     FileChange,
@@ -13,73 +10,6 @@ from code_behaved.bench.mine import (
 )
 from code_behaved.bench.tasks import read_tasks, write_tasks
 from code_behaved.parser.symbols import Project
-
-CORE_V1 = """\
-def parse(text):
-    return text.split(",")
-
-
-def total(text):
-    return sum(int(x) for x in parse(text))
-
-
-class Store:
-    LIMIT = 10
-
-    def add(self, x):
-        return x
-"""
-
-CORE_V2 = CORE_V1.replace(
-    'return text.split(",")', 'return [p.strip() for p in text.split(",")]'
-).replace("LIMIT = 10", "LIMIT = 20")
-
-TESTS_V1 = """\
-from pkg.core import total
-
-
-def test_total():
-    assert total("1,2") == 3
-"""
-
-TESTS_V2 = (
-    TESTS_V1
-    + """
-
-class TestSpaces:
-    def test_total_spaces(self):
-        assert total("1, 2") == 3
-"""
-)
-
-
-def commit(repo: Path, files: dict[str, str], message: str) -> None:
-    for rel, text in files.items():
-        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        (repo / rel).write_text(text)
-    run = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
-    subprocess.run([*run, "add", "-A"], check=True, capture_output=True)
-    subprocess.run([*run, "commit", "-q", "-m", message], check=True, capture_output=True)
-
-
-@pytest.fixture
-def history(tmp_path: Path) -> Path:
-    repo = tmp_path / "proj"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    commit(
-        repo,
-        {"pkg/__init__.py": "", "pkg/core.py": CORE_V1, "tests/test_core.py": TESTS_V1},
-        "feat: parse and total",
-    )
-    commit(
-        repo,
-        {"pkg/core.py": CORE_V2, "tests/test_core.py": TESTS_V2},
-        "fix(core): parse keeps spaces, so total() fails on '1, 2'\n\n"
-        "`parse` now strips each item; Store.LIMIT goes to 20.",
-    )
-    commit(repo, {"README.md": "hi\n"}, "fix: typo in the readme")
-    return repo
 
 
 def test_mine_history(history: Path, tmp_path: Path):

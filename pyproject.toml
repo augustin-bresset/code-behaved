@@ -10,6 +10,7 @@ dependencies = ["click>=8.1"]
 
 [project.scripts]
 code-behaved = "code_behaved.cli:main"
+code-behaved-bench = "code_behaved.bench.cli:main"
 
 [build-system]
 requires = ["hatchling"]
