@@ -10,6 +10,7 @@ from pathlib import Path
 from ..graph.behavioral import TraceIndex
 from ..store import Store
 from .corpus import Corpus
+from .history import cochange_graph, unit_keys
 from .text import tokenize
 
 
@@ -92,12 +93,16 @@ class UnitGraph:
     Structure: ``static`` calls, ``class`` (members of one class), ``file``
     (units of one file), ``inherit`` (a class and its relatives, a method and
     its overrides). Behavior: ``observed`` calls, ``npmi`` (units running in
-    the same tests).
+    the same tests). History: ``cochange`` (units past commits changed
+    together), given by the caller since it comes from git, not the store.
     """
 
-    def __init__(self, store: Store, corpus: Corpus) -> None:
+    def __init__(
+        self, store: Store, corpus: Corpus, cochange: dict[str, dict[str, float]] | None = None
+    ) -> None:
         self.corpus = corpus
         self.store = store
+        self.cochange = cochange or {}
         self.owner: dict[str, str] = {}  # method -> its class unit
         self.members: dict[str, list[str]] = defaultdict(list)  # class -> member units
         self.by_file: dict[str, list[str]] = defaultdict(list)
@@ -175,6 +180,9 @@ class UnitGraph:
     def inherit_of(self, uid: str) -> dict[str, float]:
         return self.inherit.get(uid, {})
 
+    def cochange_of(self, uid: str) -> dict[str, float]:
+        return self.cochange.get(uid, {})
+
     def static_of(self, uid: str) -> dict[str, float]:
         return self.static.get(uid, {})
 
@@ -207,6 +215,7 @@ class UnitGraph:
             "class": self.class_of,
             "file": self.file_of,
             "inherit": self.inherit_of,
+            "cochange": self.cochange_of,
             "observed": self.observed_of,
             "npmi": self.cooccurring_of,
             "npmi top5": npmi_top5,
@@ -221,10 +230,17 @@ class Retriever:
 
     METHODS = ("grep", "bm25", "bm25+static", "bm25+observed", "bm25+npmi")
 
-    def __init__(self, root: Path, store: Store) -> None:
+    def __init__(
+        self, root: Path, store: Store, cochange: dict[str, dict[str, float]] | None = None
+    ) -> None:
         self.corpus = Corpus(root, store)
         self.bm25 = BM25(self.corpus.tokens)
-        self.graph = UnitGraph(store, self.corpus)
+        self.graph = UnitGraph(store, self.corpus, cochange)
+
+    def use_history(self, history: dict[str, list[str]], past: set[str]) -> None:
+        """Enable the co-change graph from the commits in ``past``."""
+        keys = unit_keys((uid, u.file) for uid, u in self.corpus.units.items())
+        self.graph.cochange = cochange_graph(history, past, keys)
 
     def scores(self, method: str, query: str) -> dict[str, float]:
         tokens = tokenize(query)

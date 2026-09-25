@@ -35,6 +35,7 @@ def test_prepare_run_report(history: Path, tmp_path: Path):
         "class",
         "file",
         "inherit",
+        "cochange",
         "observed",
         "npmi",
         "npmi top5",

@@ -90,6 +90,11 @@ def commit(repo: Path, files: dict[str, str], message: str) -> None:
 
 
 @pytest.fixture
+def make_commit():
+    return commit
+
+
+@pytest.fixture
 def history(tmp_path: Path) -> Path:
     repo = tmp_path / "proj"
     repo.mkdir()

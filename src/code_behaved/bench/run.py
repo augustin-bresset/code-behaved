@@ -11,6 +11,7 @@ from pathlib import Path
 from ..graph import build
 from ..store import STATE_DIR, Store
 from ..tracing.runner import default_python, run_pytest
+from .history import ancestors, unit_history
 from .metrics import bootstrap, evaluate
 from .mine import checkout, workspace
 from .retrieval import SEEDS, Retriever
@@ -104,6 +105,7 @@ def run(
     """One ``task`` row per task, one ``result`` row per (task, regime, method)."""
     methods, regimes = list(methods), list(regimes)
     rows: list[dict] = []
+    histories: dict[str, dict[str, list[str]]] = {}
     for ws, group in _by_workspace(tasks, workdir).items():
         status = read_status(ws)
         if not status:
@@ -111,6 +113,13 @@ def run(
         store = Store.open(ws)
         try:
             retriever = Retriever(ws, store)
+            repo = Path(group[0].repo_path)
+            if (repo / ".git").exists():
+                if group[0].repo not in histories:
+                    cache = workdir / group[0].repo / "unit-history.json"
+                    histories[group[0].repo] = unit_history(repo, cache)
+                past = ancestors(repo, group[0].base_commit)
+                retriever.use_history(histories[group[0].repo], past)
             executed = {
                 retriever.corpus.unit_of(r[0])
                 for r in store.conn.execute("SELECT DISTINCT node_id FROM trace_nodes")
