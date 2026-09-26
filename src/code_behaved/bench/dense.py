@@ -21,6 +21,7 @@ from typing import Protocol
 from .corpus import Corpus
 
 MODEL = "nomic-ai/CodeRankEmbed"
+REVISION = "3c4b60807d71f79b43f3c4363786d9493691f8b1"  # its remote code runs: pin it
 QUERY_PREFIX = "Represent this query for searching relevant code: "
 MAX_CHARS = 4000  # ~1k tokens: enough for most units, cheap on a CPU
 
@@ -34,13 +35,20 @@ class Encoder(Protocol):
 class SentenceEncoder:
     """A sentence-transformers code model (default CodeRankEmbed), on CPU."""
 
-    def __init__(self, model: str = MODEL, threads: int | None = None) -> None:
+    def __init__(
+        self, model: str = MODEL, threads: int | None = None, revision: str | None = REVISION
+    ) -> None:
         import torch
         from sentence_transformers import SentenceTransformer
 
         torch.set_num_threads(threads or max(1, (os.cpu_count() or 2) // 2))
         self.name = model
-        self.model = SentenceTransformer(model, trust_remote_code=True, device="cpu")
+        self.model = SentenceTransformer(
+            model,
+            trust_remote_code=True,
+            revision=revision if model == MODEL else None,
+            device="cpu",
+        )
         self.model.max_seq_length = 1024
 
     def encode(self, texts: Sequence[str], *, query: bool) -> list[list[float]]:
