@@ -14,10 +14,14 @@ images ``swebench/sweb.eval.x86_64.<instance>`` (Python 3.5 to 3.11).
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
 import subprocess
+import time
 import urllib.parse
 import urllib.request
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from ..parser.symbols import Project
@@ -215,3 +219,190 @@ def to_task(instance: dict, repo_path: Path, workdir: Path) -> Task:
         pass_to_pass=tests("PASS_TO_PASS"),
         version=str(instance.get("version", "")),
     )
+
+
+# ---------------------------------------------------------------- execution
+#
+# Tracing runs the instance's official evaluation script (swebench 3.0.17:
+# apply the test patch, run the repository's test command on the test files,
+# restore them) in its official image, with the legacy tracer switched on for
+# the test command only. The log gives each test's official status, which is
+# matched to the traced workloads; everything is ingested into the task's
+# workspace index, and the FAIL_TO_PASS tests that fail make its reproduction.
+
+LEGACY = Path(__file__).resolve().parents[1] / "tracing" / "legacy"
+_START = ": '>>>>> Start Test Output'"
+_FAILED = {"FAILED", "ERROR"}
+_DJANGO = re.compile(r"^(\w+) \(([\w.]+)\)")
+
+
+def _swebench():
+    try:
+        from swebench.harness.grading import get_logs_eval
+        from swebench.harness.test_spec.test_spec import make_test_spec
+    except ImportError as e:  # pragma: no cover - depends on the extra
+        raise RuntimeError("tracing SWE-bench needs: pip install 'code-behaved[swebench]'") from e
+    return make_test_spec, get_logs_eval
+
+
+def traced_script(script: str) -> str:
+    """The evaluation script with the tracer on for its test command only (not
+    for the pip install or git steps around it)."""
+    lines = script.splitlines()
+    i = lines.index(_START)
+    lines[i + 1] = (
+        "CB_TRACE_ROOT=/testbed CB_TRACE_OUT=/cbout PYTHONPATH=/cb${PYTHONPATH:+:$PYTHONPATH} "
+        + lines[i + 1]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def match_tests(name: str, workloads: set[str]) -> set[str]:
+    """Traced workloads (``path::Class::test``) an official test name denotes:
+    pytest ids (parameters dropped), django's ``test (module.Class)``, or a
+    bare function name (sympy)."""
+    if "::" in name:
+        base = name.split("[", 1)[0]
+        if base in workloads:
+            return {base}
+        last = base.rpartition("::")[2]
+        path = base.split("::", 1)[0]
+        return {w for w in workloads if w.startswith(path) and w.endswith(f"::{last}")}
+    if m := _DJANGO.match(name):
+        method, dotted = m.groups()
+        module, _, cls = dotted.rpartition(".")
+        path = module.replace(".", "/")
+        return {w for w in workloads if w.endswith(f"{path}.py::{cls}::{method}")}
+    return {w for w in workloads if w.endswith(f"::{name}")}
+
+
+def trace_all(
+    tasks: list[Task],
+    workdir: Path,
+    *,
+    jobs: int = 2,
+    timeout: int = 3600,
+    remove_images: bool = False,
+    echo=print,
+) -> list[dict]:
+    """Trace every task in its image, ``jobs`` containers at a time (cached:
+    a traced workspace is skipped)."""
+    from .run import read_status
+
+    rows = {r["instance_id"]: r for r in fetch_dataset_for(tasks, workdir)}
+    todo = [
+        t for t in tasks if not read_status(workspace(workdir, t.repo, t.base_commit)).get("traced")
+    ]
+    statuses: dict[str, dict] = {}
+
+    def one(task: Task) -> dict:
+        try:
+            return trace_instance(task, rows[task.id], workdir, timeout=timeout)
+        finally:
+            if remove_images:
+                subprocess.run(["docker", "rmi", image(task.id)], capture_output=True)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for task, status in zip(todo, pool.map(one, todo), strict=True):
+            statuses[task.id] = status
+            detail = (
+                f"{status['traces']} tests traced, FAIL_TO_PASS failing "
+                f"{status['f2p_failing']}/{status['f2p']}"
+                if status["traced"]
+                else f"not traced (docker exit {status['docker_exit']})"
+            )
+            echo(f"[{len(statuses)}/{len(todo)}] {task.id}: {detail} ({status['seconds']}s)")
+    return list(statuses.values())
+
+
+def fetch_dataset_for(tasks: list[Task], workdir: Path) -> list[dict]:
+    """The dataset the tasks came from (the cached one holding their ids)."""
+    ids = {t.id for t in tasks}
+    for cached in sorted((workdir / "swebench").glob("*.json")):
+        rows = json.loads(cached.read_text())
+        if ids <= {r["instance_id"] for r in rows}:
+            return rows
+    raise FileNotFoundError("import the tasks with `code-behaved-bench swebench` first")
+
+
+def trace_instance(task: Task, instance: dict, workdir: Path, *, timeout: int = 3600) -> dict:
+    """Run and trace one instance's tests in its image; ingest into its workspace."""
+    from ..graph import build
+    from ..store import STATE_DIR
+    from ..tracing.records import outcomes_path
+    from .failing import REPRO, _nodes_per_test
+
+    make_test_spec, get_logs_eval = _swebench()
+    ws = workspace(workdir, task.repo, task.base_commit)
+    run_dir = ws / STATE_DIR / "swebench"
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    (run_dir / "cbout").mkdir(parents=True)
+    spec = make_test_spec(instance)
+    script = traced_script(spec.eval_script) + f"chown -R {os.getuid()}:{os.getgid()} /cbout\n"
+    (run_dir / "eval.sh").write_text(script)
+    name = f"cb-{task.id.replace('__', '-')}-{os.getpid()}"
+    img = image(task.id)
+    if subprocess.run(["docker", "image", "inspect", img], capture_output=True).returncode:
+        subprocess.run(["docker", "pull", "-q", img], check=True, capture_output=True)
+    started = time.monotonic()
+    log = run_dir / "run.log"
+    with log.open("w") as fh:
+        try:
+            code = subprocess.run(
+                ["docker", "run", "--rm", "--name", name,
+                 "-v", f"{LEGACY}:/cb:ro", "-v", f"{run_dir / 'cbout'}:/cbout",
+                 "-v", f"{run_dir / 'eval.sh'}:/eval.sh:ro",
+                 "--entrypoint", "bash", img, "/eval.sh"],
+                stdout=fh, stderr=subprocess.STDOUT, timeout=timeout,
+            ).returncode  # fmt: skip
+        except subprocess.TimeoutExpired:
+            subprocess.run(["docker", "kill", name], capture_output=True)
+            code = None
+    status: dict = {"base": task.base_commit, "docker_exit": code, "traced": False}
+    official, found = get_logs_eval(spec, str(log))
+    traces = sorted((run_dir / "cbout").glob("trace-*.jsonl"))
+    if found and traces:
+        merged = run_dir / "trace.jsonl"
+        with merged.open("w") as out:
+            for i, part in enumerate(traces):
+                lines = part.read_text().splitlines(keepends=True)
+                out.writelines(lines if i == 0 else lines[1:])  # one header
+        workloads = {
+            w for line in merged.read_text().splitlines()[1:] for w in json.loads(line)["workloads"]
+        }
+        outcomes: dict[str, str] = {}
+        for test, result in official.items():
+            for w in match_tests(test, workloads):
+                if result in _FAILED or outcomes.get(w) == "failed":
+                    outcomes[w] = "failed"
+                else:
+                    outcomes.setdefault(w, "passed")
+        outcomes_path(merged).write_text(json.dumps(outcomes))
+        build.index(ws)
+        report = build.ingest(ws, merged)
+        f2p = set().union(*(match_tests(t, workloads) for t in task.fail_to_pass))
+        failing = sorted(w for w in f2p if outcomes.get(w) == "failed")
+        nodes, _ = _nodes_per_test(ws, merged)
+        repro = {
+            "exit": code,
+            "tests": {w: {"outcome": "failed", "nodes": sorted(nodes.get(w, ())), "stack": []}
+                      for w in failing},
+        }  # fmt: skip
+        (ws / STATE_DIR / REPRO).write_text(json.dumps(repro))
+        status.update(
+            traced=True,
+            traces=report.traces,
+            edges=report.edges,
+            dynamic_only=len(report.dynamic_only),
+            official_tests=len(official),
+            f2p=len(task.fail_to_pass),
+            f2p_matched=len(f2p),
+            f2p_failing=len(failing),
+        )
+        for part in traces:
+            part.unlink()
+        merged.unlink()
+    status["seconds"] = round(time.monotonic() - started, 1)
+    (ws / STATE_DIR / "bench-status.json").write_text(json.dumps(status, indent=2))
+    return status

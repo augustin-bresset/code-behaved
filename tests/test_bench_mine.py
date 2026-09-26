@@ -155,3 +155,36 @@ def test_swebench_instance_to_task(history: Path, tmp_path: Path):
     assert image("django__django-11099") == (
         "swebench/sweb.eval.x86_64.django_1776_django-11099:latest"
     )
+
+
+def test_swebench_traced_script_and_test_names():
+    from code_behaved.bench.swebench import match_tests, traced_script
+
+    script = (
+        "pip install -e .\n: '>>>>> Start Test Output'\npytest -rA tests/test_x.py\n: '>>>>> End'\n"
+    )
+    lines = traced_script(script).splitlines()
+    assert lines[0] == "pip install -e ."  # not traced
+    assert lines[2].startswith("CB_TRACE_ROOT=/testbed CB_TRACE_OUT=/cbout PYTHONPATH=/cb")
+    assert lines[2].endswith("pytest -rA tests/test_x.py")
+
+    workloads = {
+        "tests/test_x.py::test_sep",
+        "tests/test_x.py::TestK::test_m",
+        "tests/auth_tests/test_validators.py::UsernameValidatorsTests::test_ascii_validator",
+        "sympy/core/tests/test_basic.py::test_immutable",
+    }
+    assert match_tests("tests/test_x.py::test_sep[model6-result6]", workloads) == {
+        "tests/test_x.py::test_sep"
+    }
+    assert match_tests("tests/test_x.py::TestK::test_m", workloads) == {
+        "tests/test_x.py::TestK::test_m"
+    }
+    django = "test_ascii_validator (auth_tests.test_validators.UsernameValidatorsTests)"
+    assert match_tests(django, workloads) == {
+        "tests/auth_tests/test_validators.py::UsernameValidatorsTests::test_ascii_validator"
+    }
+    assert match_tests("test_immutable", workloads) == {
+        "sympy/core/tests/test_basic.py::test_immutable"
+    }
+    assert match_tests("A docstring, not a name.", workloads) == set()

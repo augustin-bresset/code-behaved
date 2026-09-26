@@ -86,7 +86,11 @@ def prepare(
     echo: Callable[[str], None] = print,
 ) -> list[dict]:
     """Index (and trace) each base commit once; cached across calls, and run
-    ``jobs`` workspaces at a time."""
+    ``jobs`` workspaces at a time. SWE-bench tasks are traced in their own
+    images (``swebench-trace``), not here: they are only indexed."""
+    if trace and any(t.test_patch for t in tasks):
+        echo("SWE-bench tasks: indexing only here, trace them with `swebench-trace`")
+        trace = False
     groups = _by_workspace(tasks, workdir)
     statuses: dict[Path, dict] = {}
     todo = []
@@ -164,6 +168,8 @@ def run(
             }
             for task in group:
                 gold = set(task.gold)
+                if not gold:  # the fix changes no function (module-level code only)
+                    continue
                 task_row = {
                     "kind": "task",
                     "task": task.id,

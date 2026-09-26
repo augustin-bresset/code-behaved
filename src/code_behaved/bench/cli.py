@@ -235,3 +235,30 @@ def swebench_command(
     click.echo(
         f"{len(tasks)} tasks in {output}" + (f" ({empty} without gold units)" if empty else "")
     )
+
+
+@main.command("swebench-trace")
+@click.argument("tasks", type=_FILE)
+@click.option("--instance", "instances", multiple=True, help="Only this instance id.")
+@click.option("--limit", type=int, help="At most this many tasks.")
+@click.option("-j", "--jobs", default=2, show_default=True, help="Containers at once.")
+@click.option("--timeout", default=3600, show_default=True, help="Max seconds per instance.")
+@click.option("--remove-images", is_flag=True, help="Delete each image after use (disk).")
+@_WORKDIR
+def swebench_trace_command(
+    tasks: Path,
+    instances: tuple[str, ...],
+    limit: int | None,
+    jobs: int,
+    timeout: int,
+    remove_images: bool,
+    workdir: Path,
+) -> None:
+    """Run each SWE-bench task's tests in its official image, traced."""
+    chosen = [t for t in read_tasks(tasks) if not instances or t.id in instances]
+    chosen = chosen[:limit] if limit else chosen
+    statuses = swebench.trace_all(
+        chosen, workdir, jobs=jobs, timeout=timeout, remove_images=remove_images, echo=click.echo
+    )
+    reproduced = sum(s.get("f2p_failing", 0) > 0 for s in statuses)
+    click.echo(f"{sum(s['traced'] for s in statuses)} traced, {reproduced} reproduced")
