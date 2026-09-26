@@ -51,8 +51,14 @@ class MineReport:
 
 
 def git(repo: Path, *args: str) -> str:
+    """git's output as text; bytes that are not UTF-8 (old latin-1 files in a
+    diff) are replaced rather than fatal."""
     return subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
     ).stdout
 
 

@@ -76,3 +76,16 @@ def test_bare_clones_are_repositories(tmp_path: Path, make_commit):
     assert is_git_repository(repo) and is_git_repository(bare)
     assert not (bare / ".git").exists()  # what the old check looked for
     assert not is_git_repository(tmp_path / "missing")
+
+
+def test_history_survives_non_utf8_diffs(tmp_path: Path, make_commit):
+    import subprocess
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    make_commit(repo, {"m.py": V1}, "feat: start")
+    (repo / "m.py").write_bytes(V1.replace("return 1", "return 'caf\xe9'").encode("latin-1"))
+    make_commit(repo, {}, "feat: a latin-1 string")
+    history = unit_history(repo, tmp_path / "cache.json")
+    assert sorted(map(sorted, history.values())) == [[], ["m.py::f"]]
