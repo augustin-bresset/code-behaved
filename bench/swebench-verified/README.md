@@ -51,6 +51,43 @@ Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to
   - Tests that need the network (some of requests) error out, and are excluded from the passing side.
   - The agent A/B still runs tests on the host. On SWE-bench it will have to run them in the instance's image.
 
+## Results: localization
+
+`report.md` holds the full report: 481 tasks with gold units, of which 109 are traced and 99 reproduced by a failing test.
+
+**From the issue alone, all 481 tasks.** Acc@k counts a task solved when all its gold functions are in the top k.
+
+| method | acc@1 | acc@5 | acc@10 | MRR | recall@8ktok | file acc@1 | file acc@5 |
+|---|---|---|---|---|---|---|---|
+| grep | 0.08 | 0.15 | 0.24 | 0.19 | 0.18 | 0.17 | 0.39 |
+| BM25 | 0.19 | 0.36 | 0.46 | 0.39 | 0.58 | 0.40 | 0.69 |
+| BM25 + static calls | 0.15 | 0.33 | 0.43 | 0.35 | 0.54 | 0.37 | 0.68 |
+| BM25 + fusion (structure) | 0.17 | 0.38 | 0.49 | 0.38 | 0.61 | 0.41 | 0.71 |
+| BM25 + fusion (+ git history) | 0.17 | 0.39 | 0.49 | 0.38 | 0.60 | 0.41 | 0.70 |
+
+- **Reference points.** Our BM25 matches the published one. SweRank (ICLR 2026) reports, on SWE-bench Lite (274 tasks with changed functions):
+
+  | method | file acc@1 | file acc@5 | function acc@5 | function acc@10 |
+  |---|---|---|---|---|
+  | BM25 | 38.7 % | 61.7 % | 45.3 % | 52.9 % |
+  | CodeRankEmbed | 52.6 % | 84.7 % | 71.9 % | 78.8 % |
+  | SweRankEmbed-Small | 66.4 % | 90.9 % | 79.6 % | 85.0 % |
+
+  Dense retrievers are far ahead of any lexical baseline.
+- **Graphs over BM25.** A single graph hurts (static calls: −0.04 MRR, significant). Fusing structure gains +0.03 recall@8ktok (significant, 47 wins / 18 losses) but not MRR.
+- **Behavior on the 109 traced tasks.** Fusion with behavior and learned weights reaches +0.06 recall@8ktok (13 wins / 1 loss). At this scale the behavioral neighbourhoods are the most precise: observed calls are gold ×78 more often than random, NPMI top-5 ×91, against ×17–27 for structure.
+
+**With the failing test (99 reproduced tasks).**
+
+| method | acc@1 | acc@5 | MRR | recall@8ktok | file acc@1 |
+|---|---|---|---|---|---|
+| BM25 (issue) | 0.19 | 0.40 | 0.36 | 0.58 | 0.43 |
+| SBFL (Ochiai) | 0.18 | 0.32 | 0.30 | 0.59 | 0.33 |
+| BM25 + SBFL | **0.30** | **0.53** | **0.53** | 0.73 | **0.59** |
+| BM25 + SBFL + graphs | 0.30 | 0.51 | 0.51 | **0.78** | 0.59 |
+
+Paired against SBFL: BM25 + SBFL gains +0.23 MRR (66 wins / 17 losses), and with graphs +0.19 recall@8ktok (27 / 3). The failing execution remains the largest gain on the standard benchmark too.
+
 ## Agent A/B on SWE-bench
 
 ```bash
