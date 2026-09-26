@@ -1,0 +1,48 @@
+import json
+import stat
+from pathlib import Path
+
+import pytest
+
+from code_behaved.bench.swebench_agent import Sandbox, native
+
+
+def test_native_test_names():
+    django = "test_ascii_validator (auth_tests.test_validators.UsernameValidatorsTests)"
+    assert native(django, "django/django") == (
+        "auth_tests.test_validators.UsernameValidatorsTests.test_ascii_validator"
+    )
+    assert native("tests/test_x.py::test_y[a]", "pytest-dev/pytest") == "tests/test_x.py::test_y[a]"
+
+
+@pytest.fixture
+def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    log = tmp_path / "docker.log"
+    script = tmp_path / "bin" / "docker"
+    script.parent.mkdir()
+    script.write_text(f'#!/bin/sh\necho "$@" >> {log}\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{script.parent}:{__import__('os').environ['PATH']}")
+    return log
+
+
+def test_sandbox_syncs_only_the_agents_changes(tmp_path: Path, fake_docker: Path):
+    pristine, copy = tmp_path / "base", tmp_path / "copy"
+    for root in (pristine, copy):
+        (root / "pkg").mkdir(parents=True)
+        (root / "pkg" / "core.py").write_text("x = 1\n")
+        (root / "tests").mkdir()
+        (root / "tests" / "test_core.py").write_text("old test\n")
+    (copy / "tests" / "test_core.py").write_text("patched test\n")  # from the test patch
+    box = Sandbox({"container": "c", "copy": str(copy), "pristine": str(pristine)})
+    assert box.sync() == []  # nothing the agent wrote yet
+    (copy / "pkg" / "core.py").write_text("x = 2\n")
+    (copy / "pkg" / "new.py").write_text("y = 1\n")
+    assert sorted(box.sync()) == ["pkg/core.py", "pkg/new.py"]
+    assert box.sync() == []  # unchanged since
+    assert "cp" in fake_docker.read_text() and "c:/testbed/pkg/core.py" in fake_docker.read_text()
+    box.save(tmp_path / "state.json")
+    assert (
+        Sandbox.load(tmp_path / "state.json").synced
+        == json.loads((tmp_path / "state.json").read_text())["synced"]
+    )

@@ -262,3 +262,65 @@ def swebench_trace_command(
     )
     reproduced = sum(s.get("f2p_failing", 0) > 0 for s in statuses)
     click.echo(f"{sum(s['traced'] for s in statuses)} traced, {reproduced} reproduced")
+
+
+@main.command("agent-swebench")
+@click.argument("tasks", type=_FILE)
+@click.option("-n", "--count", default=10, show_default=True, help="Reproduced tasks to sample.")
+@click.option("--only", multiple=True, help="Run these task ids instead of sampling.")
+@click.option("--seed", default=0, show_default=True)
+@click.option("--reps", default=1, show_default=True, help="Runs per task and condition.")
+@click.option("--condition", "conditions", multiple=True, type=click.Choice(agent.CONDITIONS))
+@click.option("--model", default="sonnet", show_default=True)
+@click.option("--budget", default=3.0, show_default=True, help="Max USD per run.")
+@click.option("--timeout", default=1800, show_default=True, help="Max seconds per run.")
+@click.option("-j", "--jobs", default=2, show_default=True, help="Agents (and containers) at once.")
+@click.option("--out-dir", type=click.Path(file_okay=False, path_type=Path), required=True)
+@_WORKDIR
+def agent_swebench_command(
+    tasks: Path,
+    count: int,
+    only: tuple[str, ...],
+    seed: int,
+    reps: int,
+    conditions: tuple[str, ...],
+    model: str,
+    budget: float,
+    timeout: int,
+    jobs: int,
+    out_dir: Path,
+    workdir: Path,
+) -> None:
+    """Claude Code resolving traced SWE-bench issues, with and without code-behaved."""
+    import random
+
+    from . import swebench_agent
+    from .failing import read_repro
+    from .mine import workspace
+
+    def reproduced(task) -> bool:
+        repro = read_repro(workspace(workdir, task.repo, task.base_commit)) or {}
+        return any(r["outcome"] == "failed" for r in repro.get("tests", {}).values())
+
+    all_tasks = read_tasks(tasks)
+    candidates = [t for t in all_tasks if reproduced(t)]
+    chosen = (
+        [t for t in all_tasks if t.id in only]
+        if only
+        else random.Random(seed).sample(candidates, min(count, len(candidates)))
+    )
+    click.echo(
+        f"{len(candidates)} reproduced; running {len(chosen)}: {', '.join(t.id for t in chosen)}"
+    )
+
+    def one(task, condition, rep):
+        return swebench_agent.run_one(
+            task, condition, rep, workdir, out_dir, model=model, budget=budget, timeout=timeout
+        )
+
+    rows = agent.run_all(
+        chosen, workdir, out_dir, python="", conditions=conditions or agent.CONDITIONS,
+        reps=reps, jobs=jobs, echo=click.echo, run=one,
+    )  # fmt: skip
+    bench.write_rows(out_dir / "results.jsonl", rows)
+    click.echo(agent.summary(rows))

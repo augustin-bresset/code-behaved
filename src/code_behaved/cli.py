@@ -250,13 +250,23 @@ def suspects_command(
 @main.command()
 @click.option("-r", "--repo", type=_PATH, default=".", show_default=True)
 @click.option("--python", help="Interpreter for the tests [default: REPO/.venv/bin/python].")
-def mcp(repo: Path, python: str | None) -> None:
+@click.option(
+    "--sandbox",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Run tests in a benchmark sandbox container (its state file).",
+)
+def mcp(repo: Path, python: str | None, sandbox: Path | None) -> None:
     """Serve suspects, callers, callees and tests_for over MCP (stdio)."""
     try:
         from .mcp_server import create_server
     except ImportError as e:
         raise click.ClickException("the MCP server needs: pip install 'code-behaved[mcp]'") from e
-    create_server(repo, python).run()
+    runner = None
+    if sandbox:
+        from .bench.swebench_agent import container_runner
+
+        runner = container_runner(sandbox)
+    create_server(repo, python, runner).run()
 
 
 # -------------------------------------------------------------------- output

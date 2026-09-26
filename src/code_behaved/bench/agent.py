@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -321,8 +322,10 @@ def run_all(
     timeout: int = 1200,
     jobs: int = 2,
     echo=print,
+    run: Callable[[Task, str, int], dict] | None = None,
 ) -> list[dict]:
-    """Every (task, condition, repetition), ``jobs`` agents at a time."""
+    """Every (task, condition, repetition), ``jobs`` agents at a time; ``run``
+    replaces run_one (SWE-bench runs its tests in containers)."""
     runs = [(t, c, r) for t in tasks for r in range(reps) for c in conditions]
     rows: list[dict] = []
     # Set when the API refuses (usage limit): runs not started yet are
@@ -333,9 +336,13 @@ def run_all(
         if stop.is_set():
             return {"skipped": True}
         task, condition, rep = args
-        row = run_one(
-            task, condition, rep, workdir, out_dir,
-            python=python, model=model, budget=budget, timeout=timeout,
+        row = (
+            run(task, condition, rep)
+            if run
+            else run_one(
+                task, condition, rep, workdir, out_dir,
+                python=python, model=model, budget=budget, timeout=timeout,
+            )
         )  # fmt: skip
         if row.get("aborted") and not stop.is_set():
             stop.set()

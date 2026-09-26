@@ -17,7 +17,7 @@ from mcp.server.mcpserver import MCPServer
 
 from . import query, render
 from .store import Store, StoreNotFound
-from .suspects import find_suspects
+from .suspects import Runner, find_suspects
 
 INSTRUCTIONS = """\
 code-behaved knows this repository's call graph: calls found in the source,
@@ -29,7 +29,8 @@ merged with the calls its test suite actually makes when it runs.
 - `tests_for`: the tests that exercise a function; run them after changing it."""
 
 
-def create_server(repo: Path, python: str | None = None) -> MCPServer:
+def create_server(repo: Path, python: str | None = None, runner: Runner | None = None) -> MCPServer:
+    """``runner`` runs the tests suspects traces (default: pytest in ``python``)."""
     repo = repo.resolve()
     server = MCPServer("code-behaved", instructions=INSTRUCTIONS)
 
@@ -54,7 +55,9 @@ def create_server(repo: Path, python: str | None = None) -> MCPServer:
         most likely responsible: those the failing tests ran but passing tests
         rarely run, those on the traceback, and those matching `description`
         (the bug report, in words). Use it before reading code when a test fails."""
-        return render.suspects(find_suspects(repo, tests, description, python=python, limit=limit))
+        return render.suspects(
+            find_suspects(repo, tests, description, python=python, limit=limit, runner=runner)
+        )
 
     @server.tool()
     def callers(symbol: str, depth: int = 1) -> str:
