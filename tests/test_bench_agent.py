@@ -122,3 +122,30 @@ def test_localization(tmp_path: Path):
         "tokens_to_gold_edit": 70,
     }
     assert agent.localization(transcript, repo, ["other.py"])["calls_to_gold_edit"] is None
+
+
+REFUSING_CLAUDE = """#!/usr/bin/env python3
+import json
+print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+    "status": "rejected", "resetsAt": 1790437800}}))
+print(json.dumps({"type": "result", "is_error": True, "total_cost_usd": 0, "num_turns": 1,
+                  "duration_ms": 10, "usage": {}, "terminal_reason": "api_error"}))
+"""
+
+
+def test_refused_runs_are_not_results(history: Path, tmp_path: Path, fake_claude: Path):
+    workdir, out = tmp_path / "work", tmp_path / "runs"
+    tasks, _ = mine(history, workdir)
+    bench.prepare(tasks, workdir, python=sys.executable, echo=quiet)
+    bench.reproduce(tasks, workdir, python=sys.executable, echo=quiet)
+    fake_claude.write_text(REFUSING_CLAUDE)
+    said: list[str] = []
+    rows = agent.run_all(
+        tasks, workdir, out, python=sys.executable, reps=2, jobs=1, echo=said.append
+    )
+    assert rows == []
+    assert any("usage limit" in line for line in said)
+    assert not list(out.rglob("result.json"))  # nothing cached: a rerun resumes
+    fake_claude.write_text(FAKE_CLAUDE)
+    rows = agent.run_all(tasks, workdir, out, python=sys.executable, reps=2, jobs=1, echo=quiet)
+    assert len(rows) == 4 and all(r["resolved"] for r in rows)

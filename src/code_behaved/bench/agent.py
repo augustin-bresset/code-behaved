@@ -23,8 +23,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..store import STATE_DIR
@@ -165,6 +166,9 @@ def run_one(
 
     row = {"task": task.id, "repo": task.repo, "condition": condition, "rep": rep}
     row.update(_transcript_stats(run_dir / "transcript.jsonl"))
+    if row["refused"]:  # the API refused to work: not a result, retry later
+        shutil.rmtree(repo_dir)
+        return {**row, "aborted": True}
     row["timed_out"] = timed_out
     row["wall_s"] = round(wall, 1)
     row["changed"] = _changed_sources(ws, repo_dir)
@@ -187,13 +191,25 @@ def run_one(
 
 def _transcript_stats(path: Path) -> dict:
     tools: dict[str, int] = {}
-    stats: dict = {"tools": tools, "cost_usd": None, "turns": None, "error": None}
+    stats: dict = {
+        "tools": tools,
+        "cost_usd": None,
+        "turns": None,
+        "error": None,
+        "refused": False,  # usage limit or API error before any work
+        "resets_at": None,
+    }
     for line in path.read_text(errors="replace").splitlines():
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get("type") == "assistant":
+        if event.get("type") == "rate_limit_event":
+            info = event.get("rate_limit_info", {})
+            if info.get("status") == "rejected":
+                stats["refused"] = True
+                stats["resets_at"] = info.get("resetsAt")
+        elif event.get("type") == "assistant":
             for item in event.get("message", {}).get("content", []):
                 if item.get("type") == "tool_use":
                     tools[item["name"]] = tools.get(item["name"], 0) + 1
@@ -209,6 +225,8 @@ def _transcript_stats(path: Path) -> dict:
                 cache_write_tokens=usage.get("cache_creation_input_tokens", 0),
                 error=event.get("subtype") if event.get("is_error") else None,
             )
+            if event.get("terminal_reason") == "api_error" and not tools:
+                stats["refused"] = True
     stats["tool_calls"] = sum(tools.values())
     stats["mcp_calls"] = sum(n for name, n in tools.items() if name.startswith("mcp__"))
     return stats
@@ -307,18 +325,30 @@ def run_all(
     """Every (task, condition, repetition), ``jobs`` agents at a time."""
     runs = [(t, c, r) for t in tasks for r in range(reps) for c in conditions]
     rows: list[dict] = []
+    # Set when the API refuses (usage limit): runs not started yet are
+    # skipped, so a rerun of the same command resumes where this one stopped.
+    stop = threading.Event()
 
     def one(args: tuple[Task, str, int]) -> dict:
+        if stop.is_set():
+            return {"skipped": True}
         task, condition, rep = args
-        return run_one(
+        row = run_one(
             task, condition, rep, workdir, out_dir,
             python=python, model=model, budget=budget, timeout=timeout,
         )  # fmt: skip
+        if row.get("aborted") and not stop.is_set():
+            stop.set()
+            resets = row.get("resets_at")
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(resets)) if resets else "?"
+            echo(f"refused by the API (usage limit, resets {when}): stopping; "
+                 "rerun the same command to resume")  # fmt: skip
+        return row
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = {pool.submit(one, run): run for run in runs}
-        for future in as_completed(futures):
-            row = future.result()
+        for row in pool.map(one, runs):
+            if row.get("skipped") or row.get("aborted"):
+                continue
             rows.append(row)
             echo(
                 f"[{len(rows)}/{len(runs)}] {row['task']} {row['condition']}#{row['rep']}: "
