@@ -171,3 +171,19 @@ def agent_command(
     )
     bench.write_rows(out_dir / "results.jsonl", rows)
     click.echo(agent.summary(rows))
+
+
+@main.command("agent-report")
+@click.argument("tasks", type=_FILE)
+@click.argument(
+    "out_dirs", nargs=-1, required=True, type=click.Path(file_okay=False, path_type=Path)
+)
+def agent_report_command(tasks: Path, out_dirs: tuple[Path, ...]) -> None:
+    """Summarize agent runs (one or more --out-dir), with localization speed."""
+    all_tasks = read_tasks(tasks)
+    rows = []
+    for out_dir in out_dirs:
+        rows += agent.with_localization(
+            bench.read_rows(out_dir / "results.jsonl"), all_tasks, out_dir
+        )
+    click.echo(agent.summary(rows))

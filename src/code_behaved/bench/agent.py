@@ -239,6 +239,54 @@ def _save_patch(base: Path, copy: Path, changed: list[str], out: Path) -> None:
     out.write_text("".join(diffs))
 
 
+def localization(transcript: Path, repo_dir: Path, gold_files: list[str]) -> dict:
+    """How long the agent took to reach the code the real fix changed: tool
+    calls (and tokens processed) before it first read, then first edited, a
+    gold file. None when it never did."""
+    gold = {str(repo_dir / f) for f in gold_files}
+    calls = tokens = 0
+    first: dict[str, tuple[int, int] | None] = {"read": None, "edit": None}
+    for line in transcript.read_text(errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") != "assistant":
+            continue
+        message = event.get("message", {})
+        usage = message.get("usage") or {}
+        tokens += sum(
+            usage.get(k) or 0
+            for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                      "cache_creation_input_tokens")
+        )  # fmt: skip
+        for item in message.get("content", []):
+            if item.get("type") != "tool_use":
+                continue
+            calls += 1
+            path = str((item.get("input") or {}).get("file_path", ""))
+            if path in gold:
+                if first["read"] is None and item["name"] in ("Read", "Edit", "Write"):
+                    first["read"] = (calls, tokens)
+                if first["edit"] is None and item["name"] in ("Edit", "Write"):
+                    first["edit"] = (calls, tokens)
+    return {
+        "calls_to_gold_read": first["read"] and first["read"][0],
+        "tokens_to_gold_read": first["read"] and first["read"][1],
+        "calls_to_gold_edit": first["edit"] and first["edit"][0],
+        "tokens_to_gold_edit": first["edit"] and first["edit"][1],
+    }
+
+
+def with_localization(rows: list[dict], tasks: list[Task], out_dir: Path) -> list[dict]:
+    """Rows extended with localization() from their saved transcripts."""
+    gold = {t.id: t.gold_files for t in tasks}
+    for row in rows:
+        run_dir = out_dir / row["task"].replace("@", "_") / f"{row['condition']}-{row['rep']}"
+        row.update(localization(run_dir / "transcript.jsonl", run_dir / "repo", gold[row["task"]]))
+    return rows
+
+
 # ---------------------------------------------------------------- campaign
 
 
@@ -321,6 +369,11 @@ def summary(rows: list[dict]) -> str:
             "turns": lambda r: r["turns"] or 0,
             "wall s": lambda r: r["wall_s"],
         }
+        if all("calls_to_gold_read" in r for r in rows):
+            # Runs that never reach the gold count as their full length.
+            metrics["calls to gold read"] = lambda r: r["calls_to_gold_read"] or r["tool_calls"]
+            metrics["calls to gold edit"] = lambda r: r["calls_to_gold_edit"] or r["tool_calls"]
+            metrics["tokens to gold edit"] = lambda r: r["tokens_to_gold_edit"] or tokens(r)
         for name, get in metrics.items():
             deltas = [
                 sum(map(get, v["tool"])) / len(v["tool"])

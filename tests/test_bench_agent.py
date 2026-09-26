@@ -72,3 +72,53 @@ def test_agent_runs_end_to_end(history: Path, tmp_path: Path, fake_claude: Path)
     assert agent.run_all(tasks, workdir, out, python=sys.executable, echo=quiet) == rows  # cached
     text = agent.summary(rows)
     assert "| tool | 1 | 100%" in text and "code-behaved used in 1/1 tool runs" in text
+
+
+def test_localization(tmp_path: Path):
+    repo = tmp_path / "repo"
+    events = [
+        {
+            "type": "assistant",
+            "message": {
+                "usage": {"input_tokens": 10},
+                "content": [
+                    {"type": "tool_use", "name": "Read", "input": {"file_path": str(repo / "a.py")}}
+                ],
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "usage": {"input_tokens": 20},
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": str(repo / "gold.py")},
+                    }
+                ],
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "usage": {"input_tokens": 40},
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Edit",
+                        "input": {"file_path": str(repo / "gold.py")},
+                    }
+                ],
+            },
+        },
+    ]
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("\n".join(json.dumps(e) for e in events))
+    assert agent.localization(transcript, repo, ["gold.py"]) == {
+        "calls_to_gold_read": 2,
+        "tokens_to_gold_read": 30,
+        "calls_to_gold_edit": 3,
+        "tokens_to_gold_edit": 70,
+    }
+    assert agent.localization(transcript, repo, ["other.py"])["calls_to_gold_edit"] is None
