@@ -46,3 +46,29 @@ def test_sandbox_syncs_only_the_agents_changes(tmp_path: Path, fake_docker: Path
         Sandbox.load(tmp_path / "state.json").synced
         == json.loads((tmp_path / "state.json").read_text())["synced"]
     )
+
+
+def test_patch_sections_rebuild_changed_files(tmp_path: Path):
+    import subprocess
+
+    from code_behaved.bench.swebench_agent import _patch_sections
+
+    base, copy = tmp_path / "ws", tmp_path / "run" / "repo"
+    for root in (base, copy):
+        (root / "pkg").mkdir(parents=True)
+    (base / "pkg" / "a.py").write_text("x = 1\ny = 2\n")
+    (copy / "pkg" / "a.py").write_text("x = 1\ny = 3\n")
+    (copy / "pkg" / "new.py").write_text("z = 0\n")
+    patch = "".join(
+        subprocess.run(["diff", "-u", str(old), str(new)], capture_output=True, text=True).stdout
+        for old, new in (
+            (base / "pkg" / "a.py", copy / "pkg" / "a.py"),
+            ("/dev/null", copy / "pkg" / "new.py"),
+        )
+    )
+    sections = dict(_patch_sections(patch))
+    assert set(sections) == {"pkg/a.py", "pkg/new.py"}
+    target = tmp_path / "a.py"
+    target.write_text((base / "pkg" / "a.py").read_text())
+    subprocess.run(["patch", "-s", str(target)], input=sections["pkg/a.py"].encode(), check=True)
+    assert target.read_text() == "x = 1\ny = 3\n"

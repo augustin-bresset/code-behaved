@@ -324,3 +324,30 @@ def agent_swebench_command(
     )  # fmt: skip
     bench.write_rows(out_dir / "results.jsonl", rows)
     click.echo(agent.summary(rows))
+
+
+@main.command("agent-swebench-regrade")
+@click.argument("tasks", type=_FILE)
+@click.argument("out_dir", type=click.Path(file_okay=False, path_type=Path))
+@_WORKDIR
+def agent_swebench_regrade_command(tasks: Path, out_dir: Path, workdir: Path) -> None:
+    """Grade finished SWE-bench agent runs again from their saved patches."""
+    import json
+
+    from . import swebench_agent
+    from .mine import workspace
+
+    by_id = {t.id: t for t in read_tasks(tasks)}
+    for result in sorted(out_dir.glob("*/*/result.json")):
+        row = json.loads(result.read_text())
+        task = by_id[row["task"]]
+        [instance] = swebench_agent.fetch_dataset_for_ids([task.id], workdir)
+        ws = workspace(workdir, task.repo, task.base_commit)
+        verdict = swebench_agent.regrade(task, instance, result.parent, ws)
+        changed = verdict["resolved"] != row["resolved"]
+        row.update(verdict)
+        result.write_text(json.dumps(row, indent=2))
+        click.echo(
+            f"{task.id} {row['condition']}#{row['rep']}: {verdict['grade']}"
+            + (" (changed)" if changed else "")
+        )

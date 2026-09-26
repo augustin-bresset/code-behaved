@@ -144,9 +144,9 @@ class Sandbox:
         try:
             done = subprocess.run(
                 ["docker", "exec", self.name, "bash", "-c", script],
-                capture_output=True, text=True, timeout=timeout,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout,
             )  # fmt: skip
-            return done.returncode, done.stdout + done.stderr
+            return done.returncode, done.stdout
         except subprocess.TimeoutExpired:
             return None, f"tests timed out after {timeout}s"
 
@@ -225,14 +225,12 @@ def grade(task: Task, instance: dict, copy: Path, pristine: Path, name: str) -> 
         script = copy.parent / "eval.sh"
         script.write_text(spec.eval_script)
         subprocess.run(["docker", "cp", str(script), f"{name}:/eval.sh"], check=True)
-        done = subprocess.run(
-            ["docker", "exec", name, "bash", "/eval.sh"],
-            capture_output=True,
-            text=True,
-            timeout=3600,
-        )
         log = copy.parent / "grade.log"
-        log.write_text(done.stdout + done.stderr)
+        with log.open("w") as fh:  # one stream: set -x markers go to stderr, results to stdout
+            subprocess.run(
+                ["docker", "exec", name, "bash", "/eval.sh"],
+                stdout=fh, stderr=subprocess.STDOUT, timeout=3600,
+            )  # fmt: skip
         statuses, found = get_logs_eval(spec, str(log))
         if not found:
             return {"resolved": False, "grade": "no test output"}
@@ -243,6 +241,40 @@ def grade(task: Task, instance: dict, copy: Path, pristine: Path, name: str) -> 
         return {"resolved": status == "RESOLVED_FULL", "grade": status}
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+def regrade(task: Task, instance: dict, run_dir: Path, pristine: Path) -> dict:
+    """Grade a finished run again from its saved patch: the changed files are
+    rebuilt from the base commit and graded in a fresh container."""
+    rebuilt = run_dir / "regrade" / "repo"
+    shutil.rmtree(rebuilt.parent, ignore_errors=True)
+    rebuilt.mkdir(parents=True)
+    for rel, section in _patch_sections((run_dir / "fix.patch").read_text()):
+        target = rebuilt / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if (pristine / rel).exists():
+            shutil.copy2(pristine / rel, target)
+        else:
+            target.touch()
+        subprocess.run(["patch", "-s", str(target)], input=section.encode(), check=True)
+    name = f"cb-regrade-{task.id.replace('__', '-')}-{run_dir.name}"
+    try:
+        return grade(task, instance, rebuilt, pristine, name)
+    finally:
+        shutil.rmtree(rebuilt.parent, ignore_errors=True)
+
+
+def _patch_sections(patch: str) -> list[tuple[str, str]]:
+    """(path in the copy, section) of each file in a `diff -u` concatenation."""
+    sections: list[tuple[str, str]] = []
+    lines = patch.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.startswith("--- ")]
+    for k, start in enumerate(starts):
+        end = starts[k + 1] if k + 1 < len(starts) else len(lines)
+        header = lines[start + 1][4:].split("\t")[0].strip()
+        rel = header.split("/repo/", 1)[1]
+        sections.append((rel, "".join(lines[start:end])))
+    return sections
 
 
 def _prompt(task: Task) -> str:
