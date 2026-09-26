@@ -1,3 +1,4 @@
+import asyncio
 import shutil
 import sys
 from pathlib import Path
@@ -58,3 +59,21 @@ def test_suspects_of_a_crash(buggy: Path):
 def test_no_failing_test(buggy: Path):
     result = find_suspects(buggy, ["tests/test_misc.py::test_dispatch"], python=sys.executable)
     assert result["failing"] == [] and "nothing to localize" in render_suspects(result)
+
+
+def test_mcp_server_tools(buggy: Path):
+    from code_behaved.mcp_server import create_server
+
+    server = create_server(buggy, python=sys.executable)
+    names = {t.name for t in asyncio.run(server.list_tools())}
+    assert names == {"suspects", "callers", "callees", "tests_for"}
+
+    def call(name: str, **arguments) -> str:
+        result = asyncio.run(server.call_tool(name, arguments))
+        return "\n".join(c.text for c in result.content)
+
+    assert "test_run_double" in call("tests_for", symbol="double")
+    assert "toypkg.registry:dispatch" in call("callers", symbol="double")
+    assert "be more specific" in call("callers", symbol="area")
+    crash = call("suspects", tests=["tests/test_bug.py::test_unknown_handler"])
+    assert "toypkg.registry:dispatch" in crash.splitlines()[2]
