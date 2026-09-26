@@ -48,6 +48,18 @@ def test_sandbox_syncs_only_the_agents_changes(tmp_path: Path, fake_docker: Path
     )
 
 
+def test_traced_runs_hand_their_output_to_the_user(tmp_path: Path, fake_docker: Path):
+    import os
+
+    state = {"container": "c", "copy": "", "pristine": "", "repo": "r", "directives": ["t.py"]}
+    box = Sandbox({**state, "test_cmd": "pytest"})
+    box.run([])
+    assert "chown" not in fake_docker.read_text()
+    box.run([], traced="suspects-1")
+    last = fake_docker.read_text().splitlines()[-1]
+    assert last == f"exec c chown -R {os.getuid()}:{os.getgid()} /cbout"
+
+
 def test_patch_sections_rebuild_changed_files(tmp_path: Path):
     import subprocess
 

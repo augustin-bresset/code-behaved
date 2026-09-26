@@ -77,6 +77,7 @@ class Sandbox:
              "-v", f"{out}:/cbout", "--entrypoint", "sleep", img, "infinity"],
             check=True, capture_output=True,
         )  # fmt: skip
+        _own_output(name)  # what an interrupted earlier run left there
         subprocess.run(
             ["docker", "exec", "-i", name, "bash", "-c", "cd /testbed && git apply -"],
             input=task.test_patch.encode(), check=True, capture_output=True,
@@ -149,9 +150,21 @@ class Sandbox:
             return done.returncode, done.stdout
         except subprocess.TimeoutExpired:
             return None, f"tests timed out after {timeout}s"
+        finally:
+            if traced:
+                _own_output(self.name)
 
     def remove(self) -> None:
         subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+
+
+def _own_output(container: str) -> None:
+    """Traces are written by the container's root: hand them to the user, who
+    reads and removes them."""
+    subprocess.run(
+        ["docker", "exec", container, "chown", "-R", f"{os.getuid()}:{os.getgid()}", "/cbout"],
+        capture_output=True,
+    )  # fmt: skip
 
 
 def _quote(arg: str) -> str:
@@ -297,8 +310,8 @@ def run_one(task: Task, condition: str, rep: int, workdir: Path, out_dir: Path, 
     done = run_dir / "result.json"
     if done.exists():
         return json.loads(done.read_text())
-    if run_dir.exists():
-        shutil.rmtree(run_dir)
+    if run_dir.exists():  # an interrupted run: root's traces go when its container starts
+        shutil.rmtree(run_dir, ignore_errors=True)
     ws = workspace(workdir, task.repo, task.base_commit)
     copy = run_dir / "repo"
     ignore = shutil.ignore_patterns(
