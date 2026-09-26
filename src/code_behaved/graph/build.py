@@ -60,6 +60,15 @@ class FrameMapper:
         if repo not in self.anchors:
             self.anchors.append(repo)
         self.files = store.file_modules()
+        # Interpreters before 3.11 have no co_qualname (a method is just its
+        # name): such frames are matched by file and first line instead.
+        self.known: set[str] = set()
+        self.at_line: dict[tuple[str, int], str] = {}
+        for r in store.conn.execute(
+            "SELECT id, file, line_start FROM nodes WHERE type != 'module' AND dynamic_only = 0"
+        ):
+            self.known.add(r[0])
+            self.at_line[r[1], r[2]] = r[0]
         self.dyn_nodes: dict[str, tuple[str, str, str, str, int]] = {}
         self.skipped: Counter = Counter()
         self._cache: dict[FramePoint, str | None] = {}
@@ -84,12 +93,14 @@ class FrameMapper:
         module = self.files.get(rel)
         if module is None:
             local = self.repo / rel
-            if not local.exists():
-                self.skipped["file not in repository"] += 1
-                return None
-            module = module_name(local)
+            if local.exists():
+                module = module_name(local)
+            else:  # e.g. a test file added after indexing: kept, named by its path
+                module = rel.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
         qualname = normalize_qualname(point.qualname)
         nid = node_id(module, qualname)
+        if qualname and nid not in self.known and (rel, point.line) in self.at_line:
+            return self.at_line[rel, point.line]
         if nid not in self.dyn_nodes:
             name = qualname.rpartition(".")[2] if qualname else module.rpartition(".")[2]
             self.dyn_nodes[nid] = (name, module, qualname, rel, point.line)

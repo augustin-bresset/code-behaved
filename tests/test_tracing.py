@@ -174,3 +174,39 @@ def test_a_copied_repository_traces_its_own_tests(toyrepo: Path, tmp_path: Path)
     assert run_pytest(copy, out, sys.executable, ("-q", "-p", "no:cacheprovider")) == 0
     _, records = read_trace(out)
     assert "tests/test_misc.py::test_counter" in {w for r in records for w in r.workloads}
+
+
+def test_legacy_tracer_matches_by_line_without_qualnames(toyrepo: Path, tmp_path: Path):
+    """The setprofile tracer (old interpreters) and frames with only co_name."""
+    import os
+    import subprocess
+    import sys
+
+    from code_behaved.graph import build
+    from code_behaved.store import Store
+
+    legacy = Path(__file__).parents[1] / "src" / "code_behaved" / "tracing" / "legacy"
+    out = tmp_path / "out"
+    env = {**os.environ, "CB_TRACE_ROOT": str(toyrepo), "CB_TRACE_OUT": str(out)}
+    env["PYTHONPATH"] = f"{legacy}{os.pathsep}{toyrepo}"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+        cwd=toyrepo, env=env, check=True, capture_output=True,
+    )  # fmt: skip
+    [trace] = list(out.glob("trace-*.jsonl"))
+    rows = [json.loads(line) for line in trace.read_text().splitlines()]
+    workloads = {w for r in rows[1:] for w in r["workloads"]}
+    assert "tests/test_shapes.py::test_describe_all" in workloads and len(workloads) == 9
+    for row in rows[1:]:  # what Python < 3.11 reports: no class in the name
+        for end in ("caller", "callee"):
+            row[end]["qualname"] = row[end]["qualname"].rpartition(".")[2]
+    trace.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    build.index(toyrepo)
+    report = build.ingest(toyrepo, trace)
+    assert report.dynamic_only == [] and not report.skipped
+    store = Store.open(toyrepo)
+    observed = {(r[0], r[1]) for r in store.conn.execute("SELECT source, target FROM dyn_edges")}
+    store.close()
+    assert ("toypkg.registry:dispatch", "toypkg.registry:double") in observed
+    assert ("toypkg.shapes:Shape.describe", "toypkg.shapes:Circle.area") in observed
+    assert ("toypkg.ranking:top_two", "toypkg.ranking:weight") in observed
