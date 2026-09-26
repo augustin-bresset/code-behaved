@@ -49,7 +49,6 @@ Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to
 - **Known limits:**
   - The legacy tracer records no tracebacks, so the `+stack` regimes are not available on SWE-bench yet.
   - Tests that need the network (some of requests) error out, and are excluded from the passing side.
-  - The agent A/B still runs tests on the host. On SWE-bench it will have to run them in the instance's image.
 
 ## Results: localization
 
@@ -104,6 +103,25 @@ The command samples traced tasks whose FAIL_TO_PASS tests fail on the base code.
 **Validation (django-13012).** Both conditions resolve the issue ($0.17–0.20). `suspects` in the container ranks first `BaseExpression.get_group_by_cols`, the very method the gold patch overrides in `ExpressionWrapper`, contrasting the 2 failing tests with 137 traced passing tests.
 
 **A limit seen while tracing (django-14672).** The bug crashes django's system checks before any test runs, so there is no per-test trace and the task cannot be reproduced.
+
+### Results: Sonnet (40 tasks, 80 runs, $25.5)
+
+40 traced tasks drawn with `--seed 0` from the 92 reproduced ones, one run per condition, `--budget 3` (`agent-sonnet-results.jsonl`).
+
+| condition | resolved | cost $ | tokens | turns | wall s |
+|---|---|---|---|---|---|
+| baseline | 40/40 | 0.31 | 698,843 | 14.9 | 110 |
+| tool | 40/40 | 0.32 | 741,920 | 15.7 | 115 |
+
+Tool minus baseline, paired over the 40 tasks (mean [95% CI]):
+- tokens: +43k [−75k, +182k], median +1k;
+- turns: +0.8 [−0.7, +2.7];
+- cost: +$0.010 [−0.036, +0.052].
+
+**No effect on SWE-bench with Sonnet.**
+- **Ceiling.** Every run resolves its task, in both conditions. The prompt names the failing tests and every run edits the gold file, so there is nothing left for localization to save. On the mined sqlglot bugs the same tool saved 19% of the tokens (`bench/agent/README.md`).
+- **The tool is seldom used.** The agent calls it in 15 of the 40 runs. Those runs are the longer ones (+1.7 turns): the agent reaches for it on tasks it already finds hard, so this is selection, not a cost of the tool. The three longest tasks go both ways: sympy-19783 took 57 turns without the tool and 45 with it, while xarray-6992 took 35 without and 61 with.
+- **Caveats.** SWE-bench Verified is public and old enough that the model may have seen these fixes. The tasks are those whose failing tests reproduce, so they are easier than the whole set. From 22:36 a CPU-heavy job ran alongside, slowing both conditions alike; wall time is not a primary measure.
 
 ## Resources
 
