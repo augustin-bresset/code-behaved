@@ -52,6 +52,10 @@ def run_pytest(
     env["PYTHONPATH"] = os.pathsep.join(paths)
     env["CODE_BEHAVED_ROOT"] = str(repo)
     env["CODE_BEHAVED_OUT"] = str(out)
+    # Bytecode of our own: a copied repository's __pycache__ holds code objects
+    # compiled at the old path, which pytest's assertion rewriter reuses as is,
+    # so the tests would look out of scope. This also keeps the repo clean.
+    env["PYTHONPYCACHEPREFIX"] = str(state / "pycache")
     out.unlink(missing_ok=True)
     cmd = [
         python or default_python(repo),

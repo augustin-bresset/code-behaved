@@ -147,3 +147,30 @@ def test_outcomes_are_recorded_and_stored(toyrepo: Path):
     stored = dict(store.conn.execute("SELECT name, outcome FROM traces"))
     store.close()
     assert stored["tests/test_broken.py::test_broken"] == "failed"
+
+
+def test_a_copied_repository_traces_its_own_tests(toyrepo: Path, tmp_path: Path):
+    """Stale bytecode from the original location must not hide the copy's tests."""
+    import shutil
+    import subprocess
+    import sys
+
+    from code_behaved.graph import build
+    from code_behaved.tracing.records import read_trace
+    from code_behaved.tracing.runner import run_pytest
+
+    # A plain pytest run leaves assertion-rewritten bytecode next to the tests.
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+        cwd=toyrepo,
+        check=True,
+        capture_output=True,
+    )
+    assert list((toyrepo / "tests" / "__pycache__").glob("*.pyc"))
+    copy = tmp_path / "copy"
+    shutil.copytree(toyrepo, copy)
+    build.index(copy)
+    out = copy / ".code-behaved" / "trace.jsonl"
+    assert run_pytest(copy, out, sys.executable, ("-q", "-p", "no:cacheprovider")) == 0
+    _, records = read_trace(out)
+    assert "tests/test_misc.py::test_counter" in {w for r in records for w in r.workloads}
