@@ -14,6 +14,7 @@ import ast
 import json
 import math
 import subprocess
+import warnings
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from itertools import combinations
@@ -60,7 +61,9 @@ def source_units(source: bytes) -> list[tuple[int, int, str]]:
     """(first line, last line, qualname) of classes, methods and module-level
     functions: the units of the benchmark, without nested functions."""
     try:
-        tree = ast.parse(source)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return []
     units: list[tuple[int, int, str]] = []

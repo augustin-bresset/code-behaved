@@ -333,7 +333,16 @@ def read_rows(path: Path) -> list[dict]:
 
 # ------------------------------------------------------------------- report
 
-COLUMNS = ("acc@1", "acc@5", "recall@10", "mrr", "recall@2ktok", "recall@8ktok", "file_acc@1")
+COLUMNS = (
+    "acc@1",
+    "acc@5",
+    "recall@10",
+    "mrr",
+    "recall@2ktok",
+    "recall@8ktok",
+    "file_acc@1",
+    "file_acc@5",
+)
 KEY = ("mrr", "recall@8ktok")  # with intervals, and paired against the baseline
 
 

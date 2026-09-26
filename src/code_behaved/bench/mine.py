@@ -15,6 +15,7 @@ import io
 import re
 import subprocess
 import tarfile
+import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -181,7 +182,9 @@ def fix_tests(repo: Path, fix: str, changes: list[FileChange]) -> list[str]:
         if path is None or not is_test_path(path):
             continue
         try:
-            tree = ast.parse(git(repo, "show", f"{fix}:{path}"))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", SyntaxWarning)
+                tree = ast.parse(git(repo, "show", f"{fix}:{path}"))
         except SyntaxError:
             continue
         lines = {line for start, count in change.new_ranges for line in range(start, start + count)}

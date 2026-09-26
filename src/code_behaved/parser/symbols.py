@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import logging
+import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -113,7 +114,9 @@ class Project:
 
     def _add_module(self, path: Path, name: str) -> None:
         try:
-            tree = ast.parse(path.read_bytes(), filename=str(path))
+            with warnings.catch_warnings():  # old code: invalid escapes and the like
+                warnings.simplefilter("ignore", SyntaxWarning)
+                tree = ast.parse(path.read_bytes(), filename=str(path))
         except (SyntaxError, ValueError) as e:
             self.errors.append(f"{path}: {e}")
             return
