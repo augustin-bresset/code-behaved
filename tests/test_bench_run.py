@@ -62,6 +62,7 @@ def test_untraced_workspaces_skip_dynamic_methods(history: Path, tmp_path: Path)
         "bm25",
         "bm25+static",
         "bm25+fusion-structure",  # structure needs no traces
+        "bm25+fusion-history",  # nor does git history
     }
     assert not [r for r in rows if r["kind"] == "reach"]
 

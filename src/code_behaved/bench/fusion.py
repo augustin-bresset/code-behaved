@@ -27,6 +27,7 @@ HISTORY = ("cochange",)
 GRAPHS = STRUCTURE + BEHAVIOR + HISTORY
 VARIANTS = {
     "bm25+fusion-structure": STRUCTURE,
+    "bm25+fusion-history": STRUCTURE + HISTORY,  # every graph that needs no trace
     "bm25+fusion-behavior": STRUCTURE + BEHAVIOR,
     "bm25+fusion-all": GRAPHS,
 }

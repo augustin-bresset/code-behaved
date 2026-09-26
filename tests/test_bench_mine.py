@@ -89,3 +89,69 @@ def test_mask_identifiers():
     text = "fix(cli): Loader.load_frames drops `the last frame`; see loadFrames and timestamps"
     masked = mask_identifiers(text, symbols)
     assert masked == "… drops …; see loadFrames and timestamps"
+
+
+def test_swebench_patch_lines():
+    from code_behaved.bench.swebench import parse_patch
+
+    patch = textwrap.dedent(
+        """\
+        diff --git a/pkg/core.py b/pkg/core.py
+        --- a/pkg/core.py
+        +++ b/pkg/core.py
+        @@ -1,5 +1,6 @@
+         def parse(text):
+        -    return text.split(",")
+        +    parts = text.split(",")
+        +    return [p.strip() for p in parts]
+         
+         
+         def total(text):
+        @@ -9,3 +10,4 @@ class Store:
+             LIMIT = 10
+         
+        +    EXTRA = 1
+             def add(self, x):
+        """
+    )
+    [change] = parse_patch(patch)
+    assert change.old_path == change.new_path == "pkg/core.py"
+    # line 2 replaced; a line inserted after old line 10; context never counts
+    assert change.old_ranges == [(2, 1), (10, 0)]
+    assert change.new_ranges == [(2, 2), (12, 1)]
+
+
+def test_swebench_instance_to_task(history: Path, tmp_path: Path):
+    import json
+    import subprocess
+
+    from code_behaved.bench.swebench import image, repo_name, to_task
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(history), *args], capture_output=True, text=True, check=True
+        ).stdout
+
+    fix = git("log", "--format=%H", "--grep", "^fix(core)").split()[0]
+    base = git("rev-parse", f"{fix}^").strip()
+    instance = {
+        "repo": "acme/proj",
+        "instance_id": "acme__proj-1",
+        "base_commit": base,
+        "patch": git("diff", base, fix, "--", "pkg"),
+        "test_patch": git("diff", base, fix, "--", "tests"),
+        "problem_statement": "total() fails on '1, 2'\n\nSpaces after commas break parse.",
+        "FAIL_TO_PASS": json.dumps(["tests/test_core.py::TestSpaces::test_total_spaces"]),
+        "PASS_TO_PASS": json.dumps(["tests/test_core.py::test_total"]),
+        "version": "1.0",
+    }
+    task = to_task(instance, history, tmp_path / "work")
+    assert task.id == "acme__proj-1" and task.repo == repo_name("acme/proj") == "acme__proj"
+    assert task.gold == ["pkg.core:Store", "pkg.core:parse"]  # as mining finds from the commits
+    assert task.subject == "total() fails on '1, 2'" and task.query("issue").startswith("total()")
+    assert task.leaky  # the issue names parse
+    assert task.pass_to_pass == ["tests/test_core.py::test_total"] and task.version == "1.0"
+    assert "TestSpaces" in task.test_patch
+    assert image("django__django-11099") == (
+        "swebench/sweb.eval.x86_64.django_1776_django-11099:latest"
+    )

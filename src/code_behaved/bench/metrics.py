@@ -19,7 +19,7 @@ from .corpus import Corpus, CorpusView
 ACC_K = (1, 5, 10)
 RECALL_K = (5, 10, 20)
 BUDGETS = (2000, 8000)
-FILE_K = (1, 3)
+FILE_K = (1, 3, 5)
 
 
 def evaluate(

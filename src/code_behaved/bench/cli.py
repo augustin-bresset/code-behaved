@@ -7,10 +7,10 @@ from pathlib import Path
 
 import click
 
-from . import agent
+from . import agent, swebench
 from . import run as bench
 from .mine import DEFAULT_PATTERN, mine
-from .tasks import REGIMES, read_tasks, write_tasks
+from .tasks import ALL_REGIMES, read_tasks, write_tasks
 
 
 def _default_workdir() -> Path:
@@ -91,7 +91,14 @@ def reproduce_command(tasks: Path, python: str | None, jobs: int, workdir: Path)
 @click.argument("tasks", type=_FILE)
 @click.option("-o", "--output", type=_FILE, required=True, help="Results JSONL to write.")
 @click.option("-m", "--method", "methods", multiple=True, type=click.Choice(bench.METHODS))
-@click.option("-r", "--regime", "regimes", multiple=True, type=click.Choice(REGIMES))
+@click.option(
+    "-r",
+    "--regime",
+    "regimes",
+    multiple=True,
+    type=click.Choice(ALL_REGIMES),
+    help="Query forms [default: issue for SWE-bench tasks, title/masked/message otherwise].",
+)
 @_WORKDIR
 def run_command(
     tasks: Path, output: Path, methods: tuple[str, ...], regimes: tuple[str, ...], workdir: Path
@@ -101,7 +108,7 @@ def run_command(
         read_tasks(tasks),
         workdir,
         methods=methods or bench.METHODS,
-        regimes=regimes or REGIMES,
+        regimes=regimes or None,
     )
     bench.write_rows(output, rows)
     click.echo(bench.report(rows))
@@ -187,3 +194,44 @@ def agent_report_command(tasks: Path, out_dirs: tuple[Path, ...]) -> None:
             bench.read_rows(out_dir / "results.jsonl"), all_tasks, out_dir
         )
     click.echo(agent.summary(rows))
+
+
+@main.command("swebench")
+@click.argument("dataset", default="verified")
+@click.option("-o", "--output", type=_FILE, required=True, help="Tasks JSONL to write.")
+@click.option("--repo", "repos", multiple=True, help="Only this repository (owner/name).")
+@click.option("--instance", "instances", multiple=True, help="Only this instance id.")
+@click.option("--limit", type=int, help="At most this many instances.")
+@click.option("-j", "--jobs", default=4, show_default=True, help="Instances converted at once.")
+@click.option(
+    "--repos-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Where repositories are cloned [default: WORKDIR/../repos].",
+)
+@_WORKDIR
+def swebench_command(
+    dataset: str,
+    output: Path,
+    repos: tuple[str, ...],
+    instances: tuple[str, ...],
+    limit: int | None,
+    jobs: int,
+    repos_dir: Path | None,
+    workdir: Path,
+) -> None:
+    """Import SWE-bench (verified, lite, or a Hugging Face id) as tasks."""
+    tasks = swebench.import_tasks(
+        dataset,
+        workdir,
+        repos_dir or workdir.parent / "repos",
+        repos=repos,
+        instances=instances,
+        limit=limit,
+        jobs=jobs,
+        echo=click.echo,
+    )
+    write_tasks(output, tasks)
+    empty = sum(not t.gold for t in tasks)
+    click.echo(
+        f"{len(tasks)} tasks in {output}" + (f" ({empty} without gold units)" if empty else "")
+    )

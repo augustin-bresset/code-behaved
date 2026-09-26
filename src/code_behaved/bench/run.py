@@ -21,7 +21,7 @@ from .history import ancestors, unit_history
 from .metrics import bootstrap, evaluate
 from .mine import checkout, workspace
 from .retrieval import SEEDS, Retriever
-from .tasks import REGIMES, Task
+from .tasks import ALL_REGIMES, Task, default_regimes
 
 STATUS = "bench-status.json"
 QUIET = ("-q", "-p", "no:cacheprovider")
@@ -135,10 +135,11 @@ def run(
     workdir: Path,
     *,
     methods: Iterable[str] = METHODS,
-    regimes: Iterable[str] = REGIMES,
+    regimes: Iterable[str] | None = None,
 ) -> list[dict]:
     """One ``task`` row per task, one ``result`` row per (task, regime, method)."""
-    methods, regimes = list(methods), list(regimes)
+    methods = list(methods)
+    regimes = list(regimes or default_regimes(tasks))
     rows: list[dict] = []
     histories: dict[str, dict[str, list[str]]] = {}
     samples: dict[str, list[Sample]] = defaultdict(list)  # regime -> fusion inputs
@@ -354,7 +355,11 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
     by = defaultdict(dict)  # (regime, method) -> task -> row
     for r in results:
         by[r["regime"], r["method"]][r["task"]] = r
-    order = [*REGIMES, *(f"{g}{FAILING}" for g in REGIMES), *(f"{g}{STACK}" for g in REGIMES)]
+    order = [
+        *ALL_REGIMES,
+        *(f"{g}{FAILING}" for g in ALL_REGIMES),
+        *(f"{g}{STACK}" for g in ALL_REGIMES),
+    ]
     regimes = [g for g in order if any(k[0] == g for k in by)]
     reproduced = [t for t in tasks if t.get("reproduced")]
     if reproduced:
