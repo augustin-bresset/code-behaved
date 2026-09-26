@@ -14,7 +14,7 @@ mcp = ["mcp>=2"]
 swebench = ["swebench==3.0.17"]
 # Dense code retrieval (CodeRankEmbed) as the text signal, on CPU. The model's
 # own code (trust_remote_code) is written for transformers 4.
-dense = ["sentence-transformers>=3,<6", "transformers>=4.41,<5", "einops", "torch"]
+dense = ["sentence-transformers>=3,<6", "transformers>=4.41,<5", "einops", "torch", "numpy"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
@@ -33,7 +33,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6", "mcp>=2"]
+dev = ["pytest>=8", "ruff>=0.6", "mcp>=2", "numpy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
