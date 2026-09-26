@@ -123,6 +123,30 @@ Tool minus baseline, paired over the 40 tasks (mean [95% CI]):
 - **The tool is seldom used.** The agent calls it in 15 of the 40 runs. Those runs are the longer ones (+1.7 turns): the agent reaches for it on tasks it already finds hard, so this is selection, not a cost of the tool. The three longest tasks go both ways: sympy-19783 took 57 turns without the tool and 45 with it, while xarray-6992 took 35 without and 61 with.
 - **Caveats.** SWE-bench Verified is public and old enough that the model may have seen these fixes. The tasks are those whose failing tests reproduce, so they are easier than the whole set. From 22:36 a CPU-heavy job ran alongside, slowing both conditions alike; wall time is not a primary measure.
 
+### Results: Haiku (same 40 tasks, 80 runs, $22.3)
+
+(`agent-haiku-results.jsonl`)
+
+| condition | resolved | cost $ | tokens | turns | wall s |
+|---|---|---|---|---|---|
+| baseline | 39/40 | 0.28 | 1,407,255 | 27.7 | 144 |
+| tool | 38/40 | 0.28 | 1,402,702 | 26.6 | 140 |
+
+Tool minus baseline, paired over the 40 tasks (mean [95% CI]):
+- resolved: −0.025 [−0.125, +0.050];
+- tokens: −5k [−377k, +483k];
+- turns: −1.2 [−5.4, +3.9].
+
+**No effect either, because Haiku almost never calls the tool: 2 of 40 runs, 3 calls in all.** The A/B therefore measures only the tool's availability and the guidance in the system prompt, which change nothing.
+
+- **Haiku takes twice as many turns as Sonnet (27.7 against 14.9) and still resolves 39/40.** It gets there by running the named failing tests and reading their tracebacks, a loop that leaves `suspects` little to add.
+- **Unresolved runs** end `RESOLVED_PARTIAL` (xarray-6992 and sphinx-8621 with the tool) or `RESOLVED_NO` (sphinx-10614 without it). None of them comes down to the tool.
+
+**What the two campaigns say.** In this setting the agent's own test loop already localizes. The prompt names the failing tests, the tests run in a sandbox, and the tasks are the reproducible ones. The tool can only help when:
+- the agent uses it (a prompt that hands it the `suspects` output would measure the information itself); or
+- localization is hard, as on the mined sqlglot bugs, where the tool saved 19% of the tokens; or
+- the failing tests are not given, as in SWE-bench's own setting, where the agent first has to write a reproduction.
+
 ## Resources
 
 - 12 bare clones: ~2 GB.
