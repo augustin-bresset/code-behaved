@@ -159,6 +159,8 @@ All of these are significant in all four settings. Behavior pays as the record o
 
 That is as good as the whole failing execution. sqlglot's bugs rarely crash (3/40): they produce wrong output, and there only the failing execution helps.
 
+**SWE-bench Verified ([details](bench/swebench-verified/README.md)).** The 500 instances import as tasks and are queried with their issue text. `swebench-trace` runs each instance's tests in its official Docker image, with a `sys.setprofile` tracer for their old interpreters (Python 3.5–3.11). This makes the failing-test regimes and `suspects` available on the standard benchmark of coding agents.
+
 ## Limitations (v0.1)
 
 - **Python only.** No MCP server yet.
