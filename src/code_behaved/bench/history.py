@@ -162,6 +162,16 @@ def cochange_graph(
     return graph
 
 
+def is_git_repository(path: Path) -> bool:
+    """A work tree or a bare clone (SWE-bench repositories are cloned bare)."""
+    if not path.exists():
+        return False
+    result = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "--git-dir"], capture_output=True, text=True
+    )
+    return result.returncode == 0
+
+
 def ancestors(repo: Path, commit: str) -> set[str]:
     return set(git(repo, "rev-list", commit).split())
 

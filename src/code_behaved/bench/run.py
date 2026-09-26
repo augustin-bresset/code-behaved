@@ -17,7 +17,7 @@ from . import failing
 from .corpus import rank
 from .failing import FailingTests, read_repro
 from .fusion import Sample, cross_validate
-from .history import ancestors, unit_history
+from .history import ancestors, is_git_repository, unit_history
 from .metrics import bootstrap, evaluate
 from .mine import checkout, workspace
 from .retrieval import SEEDS, Retriever
@@ -155,7 +155,7 @@ def run(
         try:
             retriever = Retriever(ws, store)
             repo = Path(group[0].repo_path)
-            if (repo / ".git").exists():
+            if is_git_repository(repo):
                 if group[0].repo not in histories:
                     cache = workdir / group[0].repo / "unit-history.json"
                     histories[group[0].repo] = unit_history(repo, cache)

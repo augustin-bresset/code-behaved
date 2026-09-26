@@ -60,3 +60,19 @@ def test_cochange_uses_only_the_past(tmp_path: Path, make_commit):
     assert graph["m:f"] == {"m:g": 1.0}  # twice together, never apart
     assert "m:K.h" not in graph  # g and h changed together only in the later fix
     assert unit_history(repo, tmp_path / "cache.json") == history  # cached
+
+
+def test_bare_clones_are_repositories(tmp_path: Path, make_commit):
+    import subprocess
+
+    from code_behaved.bench.history import is_git_repository
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    make_commit(repo, {"m.py": V1}, "feat: start")
+    bare = tmp_path / "r.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(bare)], check=True)
+    assert is_git_repository(repo) and is_git_repository(bare)
+    assert not (bare / ".git").exists()  # what the old check looked for
+    assert not is_git_repository(tmp_path / "missing")
