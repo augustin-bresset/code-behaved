@@ -10,8 +10,10 @@ from pathlib import Path
 import click
 
 from . import query
+from . import render as render_module
 from .graph import behavioral, build
 from .store import STATE_DIR, Store, StoreNotFound
+from .suspects import find_suspects
 from .tracing.runner import run_pytest
 
 _PATH = click.Path(file_okay=False, path_type=Path)
@@ -107,7 +109,7 @@ def _tree_command(direction: str):
     def command(store: Store, symbol: str, depth: int, only: str | None, limit: int):
         nid = query.resolve_symbol(store, symbol)
         tree = query.call_tree(store, nid, direction, depth, only, limit)
-        return tree, lambda: _render_tree(tree, arrow)
+        return tree, lambda: click.echo(render_module.tree(tree, arrow))
 
     command.__doc__ = (
         "Functions that call SYMBOL." if direction == "callers" else "Functions SYMBOL calls."
@@ -133,9 +135,10 @@ def path(store: Store, source: str, target: str, observed_only: bool):
         if not chain:
             click.echo(f"no call path from {a} to {b}")
             return
-        click.echo(f"{chain[0]['id']}  {_where(chain[0])}")
+        click.echo(f"{chain[0]['id']}  {render_module.where(chain[0])}")
         for step in chain[1:]:
-            click.echo(f"  → {step['id']}  {_edge_label(step['edge'])}  {_where(step)}")
+            label, where = render_module.edge_label(step["edge"]), render_module.where(step)
+            click.echo(f"  → {step['id']}  {label}  {where}")
 
     return chain, render
 
@@ -178,10 +181,7 @@ def tests(store: Store, symbol: str):
     found = query.tests_for(store, nid)
 
     def render() -> None:
-        click.echo(f"{nid} is reached by {len(found)} test{'s' if len(found) != 1 else ''}")
-        for t in found:
-            failed = "  FAILED" if t["outcome"] == "failed" else ""
-            click.echo(f"  ×{t['calls']:<5} {t['test']}{failed}")
+        click.echo(render_module.tests(nid, found))
 
     return {"id": nid, "tests": found}, render
 
@@ -227,6 +227,26 @@ def stats(store: Store):
     return data, render
 
 
+@main.command("suspects")
+@click.argument("tests", nargs=-1, required=True)
+@click.option("-d", "--description", default="", help="The bug report, in words.")
+@click.option("-r", "--repo", type=_PATH, default=".", show_default=True)
+@click.option("--python", help="Interpreter for the tests [default: REPO/.venv/bin/python].")
+@click.option("-k", "--limit", default=15, show_default=True)
+@click.option("--json", "as_json", is_flag=True, help="Print JSON.")
+def suspects_command(
+    tests: tuple[str, ...],
+    description: str,
+    repo: Path,
+    python: str | None,
+    limit: int,
+    as_json: bool,
+) -> None:
+    """Run failing TESTS under the tracer and rank the functions likely at fault."""
+    result = find_suspects(repo, list(tests), description, python=python, limit=limit)
+    click.echo(json.dumps(result, indent=2) if as_json else render_module.suspects(result))
+
+
 # -------------------------------------------------------------------- output
 
 
@@ -254,35 +274,6 @@ def _echo_ingest(report: build.IngestReport) -> None:
         click.secho(f"  {len(report.dynamic_only)} frames have no static node:", fg="yellow")
         for nid in report.dynamic_only[:10]:
             click.echo(f"    {nid}")
-
-
-def _render_tree(tree: dict, arrow: str) -> None:
-    click.echo(f"{tree['id']}  {_where(tree)}")
-    _render_children(tree, arrow, "")
-
-
-def _render_children(node: dict, arrow: str, indent: str) -> None:
-    for child in node.get("children", []):
-        seen = "  (expanded above)" if child.get("repeated") else ""
-        click.echo(f"{indent}  {arrow} {child['id']}  {_edge_label(child['edge'])}{seen}")
-        _render_children(child, arrow, indent + "    ")
-    if node.get("truncated"):
-        click.echo(f"{indent}    ... {node['truncated']} more")
-
-
-def _edge_label(edge: dict) -> str:
-    parts = [edge["resolution"]]
-    if edge["calls"]:
-        n = edge["tests"]
-        tests = f" in {n} test{'s' if n > 1 else ''}" if n else ""
-        parts.append(f"×{edge['calls']}{tests}")
-        if edge["p"] is not None:
-            parts.append(f"p={edge['p']:.2f}")
-    return "[" + " ".join(parts) + "]"
-
-
-def _where(node: dict) -> str:
-    return f"{node['file']}:{node['line']}" if node.get("file") else ""
 
 
 def _pct(rate: float | None) -> str:
