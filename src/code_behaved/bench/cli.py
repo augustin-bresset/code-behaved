@@ -7,6 +7,7 @@ from pathlib import Path
 
 import click
 
+from . import agent
 from . import run as bench
 from .mine import DEFAULT_PATTERN, mine
 from .tasks import REGIMES, read_tasks, write_tasks
@@ -116,3 +117,57 @@ def report_command(results: Path, output: Path | None, baseline: str) -> None:
     if output:
         output.write_text(text)
     click.echo(text)
+
+
+@main.command("agent")
+@click.argument("tasks", type=_FILE)
+@click.option("--python", required=True, help="Interpreter of the repository's tests.")
+@click.option("-n", "--count", default=10, show_default=True, help="Tasks to sample.")
+@click.option("--only", multiple=True, help="Run these task ids instead of sampling.")
+@click.option("--seed", default=0, show_default=True)
+@click.option("--reps", default=1, show_default=True, help="Runs per task and condition.")
+@click.option("--condition", "conditions", multiple=True, type=click.Choice(agent.CONDITIONS))
+@click.option("--model", default="sonnet", show_default=True)
+@click.option("--budget", default=2.0, show_default=True, help="Max USD per run.")
+@click.option("--timeout", default=1200, show_default=True, help="Max seconds per run.")
+@click.option("-j", "--jobs", default=2, show_default=True, help="Agents at once.")
+@click.option("--out-dir", type=click.Path(file_okay=False, path_type=Path), required=True)
+@_WORKDIR
+def agent_command(
+    tasks: Path,
+    python: str,
+    count: int,
+    only: tuple[str, ...],
+    seed: int,
+    reps: int,
+    conditions: tuple[str, ...],
+    model: str,
+    budget: float,
+    timeout: int,
+    jobs: int,
+    out_dir: Path,
+    workdir: Path,
+) -> None:
+    """Claude Code fixing reproduced bugs, with and without code-behaved."""
+    all_tasks = read_tasks(tasks)
+    chosen = (
+        [t for t in all_tasks if t.id in only]
+        if only
+        else agent.select(all_tasks, workdir, count, seed)
+    )
+    click.echo(f"{len(chosen)} tasks: {', '.join(t.id for t in chosen)}")
+    rows = agent.run_all(
+        chosen,
+        workdir,
+        out_dir,
+        python=python,
+        conditions=conditions or agent.CONDITIONS,
+        reps=reps,
+        model=model,
+        budget=budget,
+        timeout=timeout,
+        jobs=jobs,
+        echo=click.echo,
+    )
+    bench.write_rows(out_dir / "results.jsonl", rows)
+    click.echo(agent.summary(rows))
