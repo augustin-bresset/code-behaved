@@ -12,6 +12,16 @@ dependencies = ["click>=8.1"]
 mcp = ["mcp>=2"]
 # Tracing SWE-bench instances reuses its evaluation scripts and log parsers.
 swebench = ["swebench==3.0.17"]
+# Dense code retrieval (CodeRankEmbed) as the text signal, on CPU.
+dense = ["sentence-transformers>=3", "einops", "torch"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [project.scripts]
 code-behaved = "code_behaved.cli:main"

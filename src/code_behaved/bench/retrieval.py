@@ -10,6 +10,7 @@ from pathlib import Path
 from ..graph.behavioral import TraceIndex
 from ..store import Store
 from .corpus import Corpus, rank
+from .dense import DenseIndex, EmbeddingCache, Encoder
 from .fusion import GRAPHS, VARIANTS, Votes, fuse, normalise, votes
 from .history import cochange_graph, unit_keys
 from .text import tokenize
@@ -224,13 +225,39 @@ class Retriever:
     """Every method, over one indexed (and possibly traced) workspace."""
 
     METHODS = ("grep", "bm25", "bm25+static", "bm25+observed", "bm25+npmi", *VARIANTS)
+    # Opt-in: need the `dense` extra and embed every unit once.
+    DENSE_METHODS = (
+        "dense",
+        "dense+fusion-structure",
+        "dense+fusion-history",
+        "dense+fusion-all",
+    )
 
     def __init__(
-        self, root: Path, store: Store, cochange: dict[str, dict[str, float]] | None = None
+        self,
+        root: Path,
+        store: Store,
+        cochange: dict[str, dict[str, float]] | None = None,
+        dense: tuple[Encoder, EmbeddingCache] | None = None,
     ) -> None:
         self.corpus = Corpus(root, store)
         self.bm25 = BM25(self.corpus.tokens)
         self.graph = UnitGraph(store, self.corpus, cochange)
+        self._dense_setup = dense
+        self._dense: DenseIndex | None = None
+        self._dense_scores: dict[str, dict[str, float]] = {}
+
+    def text_scores(self, backend: str, query: str) -> dict[str, float]:
+        """The text signal: BM25, or a dense code retriever."""
+        if backend == "bm25":
+            return self.bm25.scores(tokenize(query))
+        if backend != "dense" or self._dense_setup is None:
+            raise ValueError(f"no {backend!r} text retriever configured")
+        if self._dense is None:
+            self._dense = DenseIndex(self.corpus, *self._dense_setup)
+        if query not in self._dense_scores:
+            self._dense_scores[query] = self._dense.scores(query)
+        return self._dense_scores[query]
 
     def use_history(self, history: dict[str, list[str]], past: set[str]) -> None:
         """Enable the co-change graph from the commits in ``past``."""
@@ -238,29 +265,31 @@ class Retriever:
         self.graph.cochange = cochange_graph(history, past, keys)
 
     def scores(self, method: str, query: str) -> dict[str, float]:
-        tokens = tokenize(query)
         if method == "grep":
-            return grep_scores(self.corpus, tokens)
-        lexical = self.bm25.scores(tokens)
-        if method in VARIANTS:
-            base, received = self.fusion_inputs(query, VARIANTS[method])
+            return grep_scores(self.corpus, tokenize(query))
+        backend, _, how = method.partition("+")
+        if backend not in ("bm25", "dense"):
+            raise ValueError(f"unknown method {method!r} (expected one of {self.METHODS})")
+        lexical = self.text_scores(backend, query)
+        if f"bm25+{how}" in VARIANTS:
+            base, received = self.fusion_inputs(query, VARIANTS[f"bm25+{how}"], backend)
             return fuse(base, received, dict.fromkeys(GRAPHS, 1.0))
         neighbours = {
-            "bm25": None,
-            "bm25+static": self.graph.static_of,
-            "bm25+observed": self.graph.observed_of,
-            "bm25+npmi": self.graph.cooccurring_of,
+            "": None,
+            "static": self.graph.static_of,
+            "observed": self.graph.observed_of,
+            "npmi": self.graph.cooccurring_of,
         }
-        if method not in neighbours:
+        if how not in neighbours:
             raise ValueError(f"unknown method {method!r} (expected one of {self.METHODS})")
-        return lexical if neighbours[method] is None else expand(lexical, neighbours[method])
+        return lexical if neighbours[how] is None else expand(lexical, neighbours[how])
 
     def fusion_inputs(
-        self, query: str, graphs: tuple[str, ...] = GRAPHS
+        self, query: str, graphs: tuple[str, ...] = GRAPHS, backend: str = "bm25"
     ) -> tuple[dict[str, float], Votes]:
-        """Normalised lexical scores and every graph's votes, for fusing
-        with any weights (the cross-validated method learns them)."""
-        base = normalise(self.bm25.scores(tokenize(query)))
+        """Normalised text scores and every graph's votes, for fusing with
+        any weights (the cross-validated method learns them)."""
+        base = normalise(self.text_scores(backend, query))
         return base, votes(base, self.graph.neighbourhoods(), graphs)
 
     def ranking(self, method: str, query: str) -> list[str]:

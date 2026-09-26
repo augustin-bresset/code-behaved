@@ -42,6 +42,8 @@ STACK_METHODS = (
     "sbfl",
     "bm25+sbfl",
 )
+# The text-signal variants of METHODS when a dense retriever is configured.
+DENSE_METHODS = ("dense", "dense+fusion-all", "dense+sbfl", "dense+sbfl+graphs")
 METHODS = (
     "bm25",
     "bm25+fusion-all",
@@ -209,21 +211,22 @@ class FailingTests:
 
 def rank_scores(retriever: Retriever, spectra: FailingTests, method: str, query: str) -> dict:
     """Scores of a failing-test method: text, spectra, and graphs seeded by either."""
-    if method in ("bm25", "bm25+fusion-all"):
+    if method in ("bm25", "bm25+fusion-all", "dense", "dense+fusion-all"):
         return retriever.scores(method, query)
     if "stack" in method:
         return _stack_scores(retriever, spectra, method, query)
     suspect = normalise(spectra.scores())
     if method == "sbfl":
         return suspect
-    lexical = normalise(retriever.bm25.scores(tokenize(query)))
+    backend = "dense" if method.startswith("dense") else "bm25"
+    lexical = normalise(retriever.text_scores(backend, query))
     both = _add(lexical, suspect)
-    if method == "bm25+sbfl":
+    if method in ("bm25+sbfl", "dense+sbfl"):
         return both
     if method == "fusion+sbfl":
         return _add(normalise(retriever.scores("bm25+fusion-all", query)), suspect)
     base = suspect if method == "sbfl+graphs" else normalise(both)
-    if method not in ("sbfl+graphs", "bm25+sbfl+graphs"):
+    if method not in ("sbfl+graphs", "bm25+sbfl+graphs", "dense+sbfl+graphs"):
         raise ValueError(f"unknown method {method!r} (expected one of {METHODS})")
     received = votes(base, retriever.graph.neighbourhoods(), GRAPHS)
     return fuse(base, received, dict.fromkeys(GRAPHS, 1.0))

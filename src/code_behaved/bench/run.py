@@ -131,7 +131,14 @@ STACK = "+stack"  # ...and of the traceback-only ones, for crashes
 FAILING_BASELINE = "sbfl"
 CV_METHOD = "bm25+fusion-cv"  # weights learned on the other folds' tasks
 METHODS = (*Retriever.METHODS, CV_METHOD)
-_NEEDS_TRACES = {"bm25+observed", "bm25+npmi", "bm25+fusion-behavior", "bm25+fusion-all"}
+ALL_METHODS = (*METHODS, *Retriever.DENSE_METHODS)  # dense ones are opt-in (`dense` extra)
+_NEEDS_TRACES = {
+    "bm25+observed",
+    "bm25+npmi",
+    "bm25+fusion-behavior",
+    "bm25+fusion-all",
+    "dense+fusion-all",
+}
 
 
 def run(
@@ -140,10 +147,15 @@ def run(
     *,
     methods: Iterable[str] = METHODS,
     regimes: Iterable[str] | None = None,
+    dense: tuple | None = None,
 ) -> list[dict]:
     """One ``task`` row per task, one ``result`` row per (task, regime, method)."""
     methods = list(methods)
     regimes = list(regimes or default_regimes(tasks))
+    if dense is None and any(m.startswith("dense") for m in methods):
+        from .dense import EmbeddingCache, SentenceEncoder
+
+        dense = (SentenceEncoder(), EmbeddingCache(workdir / "dense" / "embeddings.sqlite"))
     rows: list[dict] = []
     histories: dict[str, dict[str, list[str]]] = {}
     samples: dict[str, list[Sample]] = defaultdict(list)  # regime -> fusion inputs
@@ -153,7 +165,7 @@ def run(
             raise FileNotFoundError(f"{ws} is not prepared (run `code-behaved-bench prepare`)")
         store = Store.open(ws)
         try:
-            retriever = Retriever(ws, store)
+            retriever = Retriever(ws, store, dense=dense)
             repo = Path(group[0].repo_path)
             if is_git_repository(repo):
                 if group[0].repo not in histories:
@@ -188,7 +200,9 @@ def run(
                     if spectra:
                         task_row["gold_in_failing"] = len(gold & spectra.executed()) / len(gold)
                         task_row["crashed"] = spectra.crashed()
-                        rows += _failing_rows(task, retriever, spectra, gold, regimes)
+                        rows += _failing_rows(
+                            task, retriever, spectra, gold, regimes, dense=dense is not None
+                        )
                 for regime in regimes:
                     query = task.query(regime)
                     if status.get("traced"):
@@ -260,7 +274,13 @@ def _reach(task_id: str, regime: str, retriever: Retriever, query: str, gold: se
 
 
 def _failing_rows(
-    task: Task, retriever: Retriever, spectra: FailingTests, gold: set[str], regimes: list[str]
+    task: Task,
+    retriever: Retriever,
+    spectra: FailingTests,
+    gold: set[str],
+    regimes: list[str],
+    *,
+    dense: bool = False,
 ) -> list[dict]:
     """The failing-test regimes, for each text query but the leaky raw message:
     the whole failing execution ("+test"), and only its traceback when the
@@ -270,7 +290,7 @@ def _failing_rows(
         if regime == "message":
             continue
         query = task.query(regime)
-        cases = [(FAILING, failing.METHODS)]
+        cases = [(FAILING, failing.METHODS + (failing.DENSE_METHODS if dense else ()))]
         if spectra.crashed():
             cases.append((STACK, failing.STACK_METHODS))
         for suffix, methods in cases:

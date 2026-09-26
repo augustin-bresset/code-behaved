@@ -90,7 +90,14 @@ def reproduce_command(tasks: Path, python: str | None, jobs: int, workdir: Path)
 @main.command("run")
 @click.argument("tasks", type=_FILE)
 @click.option("-o", "--output", type=_FILE, required=True, help="Results JSONL to write.")
-@click.option("-m", "--method", "methods", multiple=True, type=click.Choice(bench.METHODS))
+@click.option(
+    "-m",
+    "--method",
+    "methods",
+    multiple=True,
+    type=click.Choice(bench.ALL_METHODS),
+    help="Methods [default: all but the dense ones, which need the `dense` extra].",
+)
 @click.option(
     "-r",
     "--regime",
