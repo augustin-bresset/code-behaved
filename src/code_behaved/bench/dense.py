@@ -23,7 +23,11 @@ from .corpus import Corpus
 MODEL = "nomic-ai/CodeRankEmbed"
 REVISION = "3c4b60807d71f79b43f3c4363786d9493691f8b1"  # its remote code runs: pin it
 QUERY_PREFIX = "Represent this query for searching relevant code: "
-MAX_CHARS = 4000  # ~1k tokens: enough for most units, cheap on a CPU
+# Units are cut at ~512 tokens: on a CPU, encoding the 178k distinct units of
+# SWE-bench Verified takes hours; 512 rather than 1024 is 1.2x faster, and
+# changes the vectors little (mean cosine 0.9994 on a Django sample).
+MAX_CHARS = 2000
+MAX_TOKENS = 512
 CHUNK = 1024  # units encoded, then cached, at a time: an interrupted run keeps its work
 
 
@@ -52,7 +56,7 @@ class SentenceEncoder:
             revision=revision if model == MODEL else None,
             device="cpu",
         )
-        self.model.max_seq_length = 1024
+        self.model.max_seq_length = MAX_TOKENS
 
     def encode(self, texts: Sequence[str], *, query: bool) -> Sequence[Sequence[float]]:
         if query:
