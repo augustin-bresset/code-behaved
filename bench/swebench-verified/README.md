@@ -51,9 +51,26 @@ Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to
   - Tests that need the network (some of requests) error out, and are excluded from the passing side.
   - The agent A/B still runs tests on the host. On SWE-bench it will have to run them in the instance's image.
 
+## Agent A/B on SWE-bench
+
+```bash
+code-behaved-bench agent-swebench bench/swebench-verified/traced-100.jsonl -n 40 --reps 1 \
+    --model sonnet --budget 3 -j 2 --out-dir runs/swebench-sonnet
+```
+
+The command samples traced tasks whose FAIL_TO_PASS tests fail on the base code. For each run:
+- **The agent** is Claude Code, editing a host copy of the base commit with the test patch applied. It receives the issue and the failing test names.
+- **Tests** run in a sandbox container of the official image. `./cb_run_tests [tests]` syncs the agent's changes into the container and runs the repository's test command there. Django test names are converted to runtests labels.
+- **In the `tool` condition**, the MCP server `code-behaved mcp --sandbox` traces the failing tests in that same container for `suspects`, contrasting them with the passing tests traced beforehand.
+- **Verdict:** SWE-bench's own. The changed source files go into a fresh container, the official evaluation script runs, and a run counts as resolved on `RESOLVED_FULL`.
+
+**Validation (django-13012).** Both conditions resolve the issue ($0.17–0.20). `suspects` in the container ranks first `BaseExpression.get_group_by_cols`, the very method the gold patch overrides in `ExpressionWrapper`, contrasting the 2 failing tests with 137 traced passing tests.
+
+**A limit seen while tracing (django-14672).** The bug crashes django's system checks before any test runs, so there is no per-test trace and the task cannot be reproduced.
+
 ## Resources
 
 - 12 bare clones: ~2 GB.
 - One checkout and index per base commit (499 distinct): several GB.
-- One image per traced instance: ~1 GB. Images of the same repository share their environment layers. `--remove-images` deletes each image after use.
+- One image per traced instance: ~2.9 GB, but ~2.75 GB of it is the environment shared by the instances of one repository version, so each further instance of that version adds ~130 MB. `--remove-images` deletes each image after use.
 - Memory: indexing and tracing hold a whole project per worker. `-j 3` for indexing and `-j 2` for tracing stay well under 16 GB.
