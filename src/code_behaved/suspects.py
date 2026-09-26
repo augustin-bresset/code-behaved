@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -41,6 +42,42 @@ class Suspect:
     text: float  # match with the description, 0..1
 
 
+@dataclass
+class Execution:
+    """What a traced test run produced, wherever it ran."""
+
+    trace: Path | None  # cgr JSONL, None when nothing ran
+    outcomes: dict[str, str]  # workload -> passed / failed / skipped
+    stacks: dict[str, list]  # workload -> [[path, qualname, line], ...] (may be empty)
+    exit: int | None
+    log: Path
+
+
+Runner = Callable[[Path, list[str]], Execution]
+
+
+def run_locally(python: str | None = None) -> Runner:
+    """Tests run with pytest in the repository's own interpreter."""
+
+    def run(repo: Path, tests: list[str]) -> Execution:
+        state = repo / STATE_DIR
+        out = state / "suspects-trace.jsonl"
+        args = (*tests, "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors")
+        log = state / "suspects.log"
+        code = run_pytest(repo, out, python or default_python(repo), args, log=log)
+        if not out.exists():
+            return Execution(None, {}, {}, code, log)
+        return Execution(
+            out,
+            json.loads(outcomes_path(out).read_text()),
+            json.loads(failures_path(out).read_text()),
+            code,
+            log,
+        )
+
+    return run
+
+
 def find_suspects(
     repo: Path,
     tests: list[str],
@@ -48,25 +85,37 @@ def find_suspects(
     *,
     python: str | None = None,
     limit: int = 15,
+    runner: Runner | None = None,
 ) -> dict:
     """Run ``tests`` under the tracer and rank the functions they implicate."""
     repo = repo.resolve()
-    state = repo / STATE_DIR
-    out = state / "suspects-trace.jsonl"
-    args = (*tests, "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors")
-    code = run_pytest(repo, out, python or default_python(repo), args, log=state / "suspects.log")
-    result: dict = {"exit": code, "failing": [], "passed": [], "suspects": []}
-    if not out.exists():
+    execution = (runner or run_locally(python))(repo, tests)
+    try:
+        return rank_suspects(repo, execution, description, limit=limit)
+    finally:
+        if execution.trace is not None:
+            for path in (
+                execution.trace,
+                outcomes_path(execution.trace),
+                failures_path(execution.trace),
+            ):
+                path.unlink(missing_ok=True)
+
+
+def rank_suspects(
+    repo: Path, execution: Execution, description: str = "", *, limit: int = 15
+) -> dict:
+    result: dict = {"exit": execution.exit, "failing": [], "passed": [], "suspects": []}
+    if execution.trace is None:
         result["error"] = (
-            f"pytest exited with {code} and ran nothing (see {state / 'suspects.log'})"
+            f"the tests exited with {execution.exit} and ran nothing (see {execution.log})"
         )
         return result
     store = Store.open(repo)
     try:
-        outcomes = json.loads(outcomes_path(out).read_text())
-        stacks = json.loads(failures_path(out).read_text())
+        outcomes, stacks = execution.outcomes, execution.stacks
         corpus = Corpus(repo, store)
-        ran = _units_per_test(repo, store, corpus, out)
+        ran = _units_per_test(repo, store, corpus, execution.trace)
         failing = [t for t, o in outcomes.items() if o == "failed"]
         result["failing"] = failing
         result["passed"] = [t for t, o in outcomes.items() if o == "passed"]
@@ -106,8 +155,6 @@ def find_suspects(
         return result
     finally:
         store.close()
-        for path in (out, outcomes_path(out), failures_path(out)):
-            path.unlink(missing_ok=True)
 
 
 def _units_per_test(repo: Path, store: Store, corpus: Corpus, trace: Path) -> dict[str, set[str]]:
