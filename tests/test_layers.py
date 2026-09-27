@@ -142,3 +142,79 @@ def test_pytest_run_with_layers(toyrepo: Path):
         names[int(c)]: v for c, v in values["values"]["tests/test_misc.py::test_dispatch"].items()
     }
     assert per_test["negate"] == {"int:neg": 1}
+
+
+ERRORS_TEST = """\
+from toypkg.registry import dispatch
+
+
+def lookup(name):
+    try:
+        return dispatch(name, 1)
+    except KeyError:
+        return None
+
+
+def test_missing_handler():
+    assert lookup("nope") is None
+
+
+def test_broken():
+    assert dispatch("double", 2) == 5
+"""
+
+
+def comparable(trace: Path, layer: str) -> dict:
+    """A sidecar keyed by names rather than indexes, for the two tracers."""
+    data = read_layer(trace, layer)
+    names = [q for _, q, _ in data["codes"]]
+    if layer == "context":
+
+        def path(ctx: int) -> tuple[str, ...]:
+            out = []
+            while ctx > 0:
+                parent, code = data["contexts"][ctx]
+                out.append(names[code])
+                ctx = parent
+            return tuple(reversed(out))
+
+        return {(t, path(int(c))): n for t, per in data["counts"].items() for c, n in per.items()}
+    if layer == "order":
+        return {t: [(names[c], n) for c, n in s["runs"]] for t, s in data["sequences"].items()}
+    key = {"lines": "lines", "exceptions": "exceptions", "values": "values"}[layer]
+    return {(t, names[int(c)]): v for t, per in data[key].items() for c, v in per.items()}
+
+
+def test_legacy_tracer_records_the_same_layers(toyrepo: Path, tmp_path: Path):
+    """The settrace tracer of old interpreters and the sys.monitoring collector
+    agree on every layer but the arcs (branch events there, jumps between
+    lines here), and both keep the failing test's traceback."""
+    import os
+    import subprocess
+
+    from code_behaved.tracing.records import failures_path
+    from code_behaved.tracing.runner import run_pytest
+
+    (toyrepo / "tests" / "test_errors.py").write_text(ERRORS_TEST)
+    quiet = ("-q", "-p", "no:cacheprovider")
+    out = toyrepo / ".code-behaved" / "trace.jsonl"
+    assert run_pytest(toyrepo, out, sys.executable, quiet, layers=LAYERS) == 1
+    legacy = Path(__file__).parents[1] / "src" / "code_behaved" / "tracing" / "legacy"
+    legacy_out = tmp_path / "legacy"
+    env = {
+        **os.environ,
+        "CB_TRACE_ROOT": str(toyrepo),
+        "CB_TRACE_OUT": str(legacy_out),
+        "CB_TRACE_LAYERS": ",".join(LAYERS),
+        "PYTHONPATH": f"{legacy}{os.pathsep}{toyrepo}",
+        "PYTHONPYCACHEPREFIX": str(tmp_path / "pycache"),
+    }
+    subprocess.run([sys.executable, "-m", "pytest", *quiet], cwd=toyrepo, env=env, check=False)
+    [trace] = legacy_out.glob("trace-*.jsonl")
+    for layer in LAYERS:
+        assert comparable(trace, layer) == comparable(out, layer), layer
+    errors = comparable(trace, "exceptions")
+    assert errors["tests/test_errors.py::test_missing_handler", "lookup"] == {"KeyError": [1, 1, 0]}
+    stacks = json.loads(failures_path(trace).read_text())
+    assert list(stacks) == ["tests/test_errors.py::test_broken"]
+    assert "tests/test_errors.py::test_broken" in json.loads(failures_path(out).read_text())

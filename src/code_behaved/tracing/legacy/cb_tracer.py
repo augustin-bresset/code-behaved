@@ -10,7 +10,12 @@ opens a workload, its return closes it. This works for pytest, unittest
 
 Environment: CB_TRACE_ROOT (the repository), CB_TRACE_OUT (a directory; one
 trace per process, in the cgr JSONL v1 format, workloads named
-``path::Class::test`` or ``path::test``). Written for Python 3.5 syntax.
+``path::Class::test`` or ``path::test``), CB_TRACE_LAYERS (optional,
+comma-separated: lines, exceptions, values, context, order; one sidecar each,
+``trace-<pid>.<layer>.json``, as the sys.monitoring collector writes them).
+Calls alone need only sys.setprofile; lines, exceptions and values need
+sys.settrace, which also records the traceback of each failing test
+(``trace-<pid>.failures.json``). Written for Python 3.5 syntax.
 """
 
 import atexit
@@ -20,10 +25,37 @@ import sys
 import threading
 
 _EXCLUDED = {"site-packages", "dist-packages", "node_modules", "__pycache__", "build", "dist"}
+LAYERS = ("lines", "exceptions", "values", "context", "order")
+_TRACED = {"lines", "exceptions", "values"}  # layers that need sys.settrace
+ROOT, DEEP, MAX_DEPTH, ORDER_LIMIT = 0, -1, 48, 10000
+RAISED, HANDLED, UNWOUND = 0, 1, 2
+_SIZED = (str, bytes, bytearray, list, tuple, dict, set, frozenset)
+
+
+def summarize(value):
+    """Same as code_behaved.tracing.layers.summarize."""
+    if value is None:
+        return "None"
+    kind = type(value)
+    if kind is bool:
+        return "bool:true" if value else "bool:false"
+    if kind is int or kind is float:
+        if value != value:
+            return "float:nan"
+        return kind.__name__ + (":neg" if value < 0 else ":zero" if value == 0 else ":pos")
+    if kind in _SIZED:
+        n = len(value)
+        size = "empty" if n == 0 else "one" if n == 1 else "few" if n < 10 else "many"
+        return kind.__name__ + ":" + size
+    return "type:" + getattr(kind, "__qualname__", kind.__name__)
+
+
+def _qualname(code):
+    return getattr(code, "co_qualname", code.co_name)
 
 
 class _Tracer(object):
-    def __init__(self, root, out):
+    def __init__(self, root, out, layers=()):
         self.root = os.path.abspath(root).rstrip("/")
         self.prefix = self.root + "/"
         self.out = out
@@ -32,6 +64,27 @@ class _Tracer(object):
         self.pairs = {}  # (caller id, callee id) -> [count, {workload: count}]
         self.test = None
         self.test_frame = None
+        unknown = set(layers) - set(LAYERS)
+        if unknown:
+            raise ValueError("unknown trace layers %s" % sorted(unknown))
+        self.layers = set(layers)
+        self.traced = bool(self.layers & _TRACED)
+        self.code_index = {}  # id(code) -> index in code_list (the sidecars' table)
+        self.code_list = []
+        self.lines = {}  # test -> {code: set(lines)}
+        self.arcs = {}  # test -> {code: set((line, line))}
+        self.last_line = {}  # id(frame) -> last line (for arcs)
+        self.exceptions = {}  # test -> {code: {type: [raised, handled, unwound]}}
+        self.values = {}  # test -> {code: {shape: count}}
+        self.pending = {}  # id(frame) -> (exception type, stack) until handled or unwound
+        self.failures = {}  # test -> stack of the exception that ended it
+        self.contexts = [(ROOT, -1)]
+        self.depth = [0]
+        self.context_ids = {}
+        self.frame_context = {}  # id(frame) -> (code, context)
+        self.context_counts = {}  # test -> {context: count}
+        self.runs = {}  # test -> [[code, times in a row], ...]
+        self.total = {}  # test -> functions started
 
     def in_scope(self, filename):
         hit = self.scope.get(filename)
@@ -42,6 +95,9 @@ class _Tracer(object):
             )
             self.scope[filename] = hit
         return hit
+
+    def in_function(self, code):
+        return code.co_name[0] != "<" and code.co_flags & 0x1 and self.in_scope(code.co_filename)
 
     def is_test(self, code):
         if not code.co_name.startswith("test"):
@@ -58,30 +114,38 @@ class _Tracer(object):
             return "%s::%s::%s" % (rel, type(owner).__name__, code.co_name)
         return "%s::%s" % (rel, code.co_name)
 
-    def profile(self, frame, event, arg):
-        if event == "return":
-            if frame is self.test_frame:
-                self.test = self.test_frame = None
-            return
-        if event != "call":
-            return
+    def index(self, code):
+        i = self.code_index.get(id(code))
+        if i is None:
+            i = self.code_index[id(code)] = len(self.code_list)
+            self.code_list.append(code)
+        return i
+
+    # ------------------------------------------------------------ events
+
+    def on_call(self, frame):
+        """A frame starts; returns True when it is a project function."""
         code = frame.f_code
         if not self.in_scope(code.co_filename):
-            return
+            return False
         if self.test is None and self.is_test(code):
             self.test = self.workload(frame)
             self.test_frame = frame
         name = code.co_name
         if name[0] == "<" or not code.co_flags & 0x1:  # synthetic, module or class body
-            return
+            return False
         caller = frame.f_back
         while caller is not None:
             c = caller.f_code
             if self.in_scope(c.co_filename) and (c.co_name[0] != "<" or c.co_name == "<module>"):
                 break
             caller = caller.f_back
+        if "context" in self.layers:
+            self.enter_context(frame, code, caller)
+        if "order" in self.layers and self.test is not None:
+            self.add_run(self.index(code))
         if caller is None:
-            return
+            return True
         key = (id(caller.f_code), id(code))
         pair = self.pairs.get(key)
         if pair is None:
@@ -91,21 +155,147 @@ class _Tracer(object):
         pair[0] += 1
         if self.test is not None:
             pair[1][self.test] = pair[1].get(self.test, 0) + 1
+        return True
+
+    def on_return(self, frame, value):
+        fid = id(frame)
+        self.frame_context.pop(fid, None)
+        self.last_line.pop(fid, None)
+        pending = self.pending.pop(fid, None)
+        if self.test is not None and self.in_function(frame.f_code):
+            ci = self.index(frame.f_code)
+            if pending is not None:
+                if "exceptions" in self.layers:
+                    self.count_exception(ci, pending[0], UNWOUND)
+            elif "values" in self.layers:
+                shapes = self.values.setdefault(self.test, {}).setdefault(ci, {})
+                shape = summarize(value)
+                shapes[shape] = shapes.get(shape, 0) + 1
+        if frame is self.test_frame:  # the test ends, with its own return
+            if pending is not None and pending[1]:
+                self.failures.setdefault(self.test, pending[1])
+            self.test = self.test_frame = None
+
+    def on_line(self, frame, line):
+        fid = id(frame)
+        pending = self.pending.pop(fid, None)
+        if pending is not None:  # the exception was caught here
+            if "exceptions" in self.layers and self.test is not None:
+                self.count_exception(self.index(frame.f_code), pending[0], HANDLED)
+            if "lines" not in self.layers and hasattr(frame, "f_trace_lines"):
+                frame.f_trace_lines = False
+        if "lines" not in self.layers or self.test is None:
+            return
+        ci = self.index(frame.f_code)
+        self.lines.setdefault(self.test, {}).setdefault(ci, set()).add(line)
+        previous = self.last_line.get(fid)
+        if previous is not None and line != previous + 1:
+            self.arcs.setdefault(self.test, {}).setdefault(ci, set()).add((previous, line))
+        self.last_line[fid] = line
+
+    def on_exception(self, frame, arg):
+        """The exception appeared in this frame (raised here or by a call)."""
+        name = getattr(arg[0], "__qualname__", arg[0].__name__)
+        stack = []
+        if frame is self.test_frame:
+            tb = arg[2]
+            while tb is not None:
+                code = tb.tb_frame.f_code
+                stack.append([code.co_filename, _qualname(code), tb.tb_lineno])
+                tb = tb.tb_next
+        self.pending[id(frame)] = (name, stack)
+        if hasattr(frame, "f_trace_lines"):
+            frame.f_trace_lines = True  # the next line, if any, means it was caught
+        if "exceptions" in self.layers and self.test is not None:
+            self.count_exception(self.index(frame.f_code), name, RAISED)
+
+    def count_exception(self, ci, name, how):
+        counts = self.exceptions.setdefault(self.test, {}).setdefault(ci, {})
+        counts.setdefault(name, [0, 0, 0])[how] += 1
+
+    def enter_context(self, frame, code, caller):
+        ci = self.index(code)
+        parent = ROOT
+        if caller is not None:
+            entry = self.frame_context.get(id(caller))
+            if entry is not None and entry[0] is caller.f_code:
+                parent = entry[1]
+            else:
+                parent = self.intern(ROOT, self.index(caller.f_code))
+        if parent > ROOT and self.contexts[parent][1] == ci:
+            ctx = parent
+        elif parent > ROOT and self.depth[parent] >= MAX_DEPTH:
+            ctx = self.intern(DEEP, ci)
+        else:
+            ctx = self.intern(parent, ci)
+        self.frame_context[id(frame)] = (code, ctx)
+        if self.test is not None:
+            counts = self.context_counts.setdefault(self.test, {})
+            counts[ctx] = counts.get(ctx, 0) + 1
+
+    def intern(self, parent, ci):
+        ctx = self.context_ids.get((parent, ci))
+        if ctx is None:
+            ctx = self.context_ids[(parent, ci)] = len(self.contexts)
+            self.contexts.append((parent, ci))
+            self.depth.append(1 if parent <= ROOT else self.depth[parent] + 1)
+        return ctx
+
+    def add_run(self, ci):
+        self.total[self.test] = self.total.get(self.test, 0) + 1
+        runs = self.runs.setdefault(self.test, [])
+        if runs and runs[-1][0] == ci:
+            runs[-1][1] += 1
+        elif len(runs) < ORDER_LIMIT:
+            runs.append([ci, 1])
+
+    # ------------------------------------------------------------ hooks
+
+    def profile(self, frame, event, arg):
+        """sys.setprofile hook: calls (and contexts, order) only."""
+        if event == "call":
+            self.on_call(frame)
+        elif event == "return":
+            self.frame_context.pop(id(frame), None)
+            if frame is self.test_frame:
+                self.test = self.test_frame = None
+
+    def trace(self, frame, event, arg):
+        """sys.settrace hook: calls, then a local tracer for project functions."""
+        if event != "call":
+            return None
+        if not self.on_call(frame) and frame is not self.test_frame:
+            return None
+        if "lines" not in self.layers and hasattr(frame, "f_trace_lines"):
+            frame.f_trace_lines = False
+        return self.local
+
+    def local(self, frame, event, arg):
+        if event == "line":
+            self.on_line(frame, frame.f_lineno)
+        elif event == "return":
+            self.on_return(frame, arg)
+        elif event == "exception":
+            self.on_exception(frame, arg)
+        return self.local
 
     def start(self):
-        sys.setprofile(self.profile)
-        threading.setprofile(self.profile)
+        if self.traced:
+            sys.settrace(self.trace)
+            threading.settrace(self.trace)
+        else:
+            sys.setprofile(self.profile)
+            threading.setprofile(self.profile)
         atexit.register(self.write)
 
+    # ------------------------------------------------------------ output
+
     def point(self, code):
-        return {
-            "path": code.co_filename,
-            "qualname": getattr(code, "co_qualname", code.co_name),
-            "line": code.co_firstlineno,
-        }
+        return {"path": code.co_filename, "qualname": _qualname(code), "line": code.co_firstlineno}
 
     def write(self):
         sys.setprofile(None)
+        sys.settrace(None)
         if not os.path.isdir(self.out):
             os.makedirs(self.out)
         path = os.path.join(self.out, "trace-%d.jsonl" % os.getpid())
@@ -130,9 +320,57 @@ class _Tracer(object):
                     "workload_counts": per,
                 }
                 fh.write(json.dumps(row) + "\n")
+        stem = path[: -len(".jsonl")]
+        if self.traced:
+            with open(stem + ".failures.json", "w") as fh:
+                json.dump(self.failures, fh)
+        for layer, data in self.dumps().items():
+            data["codes"] = [
+                [c.co_filename, _qualname(c), c.co_firstlineno] for c in self.code_list
+            ]
+            with open(stem + "." + layer + ".json", "w") as fh:
+                json.dump(data, fh)
+
+    def dumps(self):
+        out = {}
+        if "lines" in self.layers:
+            out["lines"] = {
+                "lines": _sorted(self.lines),
+                "arcs": _sorted(self.arcs),
+            }
+        if "exceptions" in self.layers:
+            out["exceptions"] = {"exceptions": self.exceptions}
+        if "values" in self.layers:
+            out["values"] = {"values": self.values}
+        if "context" in self.layers:
+            out["context"] = {
+                "contexts": [list(c) for c in self.contexts],
+                "counts": self.context_counts,
+            }
+        if "order" in self.layers:
+            out["order"] = {
+                "sequences": {
+                    test: {
+                        "runs": runs,
+                        "total": self.total[test],
+                        "truncated": sum(n for _, n in runs) < self.total[test],
+                    }
+                    for test, runs in self.runs.items()
+                }
+            }
+        return out
+
+
+def _sorted(per_test):
+    return {
+        test: {ci: sorted(list(x) if isinstance(x, tuple) else x for x in items)
+               for ci, items in codes.items()}
+        for test, codes in per_test.items()
+    }  # fmt: skip
 
 
 def install():
     root, out = os.environ.get("CB_TRACE_ROOT"), os.environ.get("CB_TRACE_OUT")
+    layers = [x for x in os.environ.get("CB_TRACE_LAYERS", "").split(",") if x]
     if root and out:
-        _Tracer(root, out).start()
+        _Tracer(root, out, layers).start()
