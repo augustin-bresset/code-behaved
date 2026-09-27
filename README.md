@@ -24,7 +24,9 @@ Requires Python ≥ 3.12 (`sys.monitoring`) for both code-behaved and the traced
 cd my-repo
 code-behaved trace                # index + run pytest under the tracer + ingest
 code-behaved trace -- -x tests/unit   # extra args go to pytest
+code-behaved trace -l all         # also record the trace layers (see below)
 code-behaved stats
+code-behaved levels               # levels of abstraction, and flags
 
 code-behaved callers Loader.load -d 2
 code-behaved callees run_pipeline --dynamic
@@ -66,11 +68,38 @@ NPMI(A,B) = log(P(A,B) / (P(A)·P(B))) / −log P(A,B)      ∈ [−1, 1]
 
 Raw co-occurrence would rank logging helpers and fixtures first. NPMI sends everything-everywhere functions to ~0 and keeps 1 for functions that only ever run together.
 
+### Trace layers
+
+`trace -l lines,exceptions,values,context,order` (or `-l all`) records more per test. Each layer is independent and off by default, and is written to its own sidecar (`trace.<layer>.json`), so the trace stays in the cgr format:
+
+| layer | per test | cost |
+|---|---|---|
+| `lines` | lines run per function, and branch arcs | low (each line reports once per test) |
+| `exceptions` | per function and type: raised, caught, propagated out | low |
+| `values` | the shape of what functions return: `int:neg`, `list:empty`, `None`... | returns of project functions |
+| `context` | calling contexts: the callee and its last callers (k = 3, `CODE_BEHAVED_CONTEXT_DEPTH`), which recur across tests | starts of project functions |
+| `order` | project functions in the order they start, run-length encoded (10k runs kept) | starts of project functions |
+
+The legacy tracer (Python 3.5 to 3.11, used in SWE-bench images) records the same layers. Calls alone still use `setprofile`; lines, exceptions and values switch to `settrace`. It then also keeps the traceback of each failing test. On the toy repository both tracers agree on every layer except the arcs (branch events on 3.12+, jumps between lines before). On a sympy SWE-bench instance, all five layers cost 86 s against 67 s and 2.5 MB of a 51 MB index.
+
+The store keeps layers against the static graph. A node is referred to by a stable integer (`symbols`); executed lines are a bitmap from the function's static first line; arcs are int16 offsets from that line.
+
+### `levels`
+
+A function's level is its height in the call graph, following Lakos's levelization. It is 0 for a function that calls no other project function, and one more than the highest function it calls otherwise. Only exact or observed calls count, and cycles are folded into one level. Modules are leveled the same way on the import graph, and test code is left out. Levels are grouped into bands (leaf, low, mid, high) to show where the code and the trace volume go. Four flags point at levels that look badly made:
+- **cycle**: functions of several modules that call each other, or modules that import each other.
+- **mixed**: two or more callees near the top of the function's callee levels, and two or more at least four levels below. The project's vocabulary (its 1 % most called-from functions) does not count. This is SLAP (one level of abstraction per function).
+- **pass-through**: a function that only forwards its arguments. Operator methods are exempt, since forwarding is their idiom. This is one of Ousterhout's red flags.
+- **hub**: a function that calls far more distinct functions than the rest.
+
+On django, 51 of 7.5k functions are flagged `mixed`, among them `ModelAdmin._changeform_view`: 3 callees at levels 8–9 and 25 at levels 0–5.
+
 ### `stats`
 
 - **precision** (per static resolution): of the static edges whose caller ran, the share that was observed.
 - **recall**: of the edges observed at runtime, the share the static pass predicted.
 - **coverage**: the share of functions and methods that ran during the tests.
+- With layers: the share of the run functions' static line spans that executed, exceptions raised and caught, functions returning more than one shape, calling contexts per function, and the recorded sequences.
 
 ## Relation to code-graph-rag
 
