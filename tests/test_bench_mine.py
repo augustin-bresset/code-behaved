@@ -167,6 +167,8 @@ def test_swebench_traced_script_and_test_names():
     assert lines[0] == "pip install -e ."  # not traced
     assert lines[2].startswith("CB_TRACE_ROOT=/testbed CB_TRACE_OUT=/cbout PYTHONPATH=/cb")
     assert lines[2].endswith("pytest -rA tests/test_x.py")
+    layered = traced_script(script, ("lines", "values")).splitlines()[2]
+    assert "CB_TRACE_LAYERS=lines,values " in layered and layered.endswith(lines[2][-26:])
 
     workloads = {
         "tests/test_x.py::test_sep",

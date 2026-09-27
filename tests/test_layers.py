@@ -327,3 +327,37 @@ def test_layers_are_stored_against_the_graph(toyrepo: Path):
         assert again == rows and all(rows.values())
     finally:
         store.close()
+
+
+def test_sidecars_of_several_processes_merge(toyrepo: Path, tmp_path: Path):
+    """A test runner that forks writes one trace per process; merged, their
+    layers equal those of a single process running every test."""
+    import os
+    import subprocess
+
+    from code_behaved.tracing.layers import merge_layers
+
+    legacy = Path(__file__).parents[1] / "src" / "code_behaved" / "tracing" / "legacy"
+
+    def legacy_run(out: Path, *tests: str) -> None:
+        env = {
+            **os.environ,
+            "CB_TRACE_ROOT": str(toyrepo),
+            "CB_TRACE_OUT": str(out),
+            "CB_TRACE_LAYERS": ",".join(LAYERS),
+            "PYTHONPATH": f"{legacy}{os.pathsep}{toyrepo}",
+            "PYTHONPYCACHEPREFIX": str(tmp_path / "pycache"),
+        }
+        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *tests]
+        subprocess.run(cmd, cwd=toyrepo, env=env, check=True, capture_output=True)
+
+    legacy_run(tmp_path / "one", "tests/test_misc.py", "tests/test_shapes.py")
+    legacy_run(tmp_path / "parts", "tests/test_misc.py")
+    legacy_run(tmp_path / "parts", "tests/test_shapes.py")
+    [single] = (tmp_path / "one").glob("trace-*.jsonl")
+    parts = sorted((tmp_path / "parts").glob("trace-*.jsonl"))
+    assert len(parts) == 2
+    merged = tmp_path / "merged.jsonl"
+    assert merge_layers(parts, merged) == list(LAYERS)
+    for layer in LAYERS:
+        assert comparable(merged, layer) == comparable(single, layer), layer

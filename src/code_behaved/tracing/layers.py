@@ -257,3 +257,91 @@ def write_layers(trace: Path, layers: dict, workloads: list[str], table: CodeTab
 def read_layer(trace: Path, layer: str) -> dict | None:
     path = layer_path(trace, layer)
     return json.loads(path.read_text()) if path.exists() else None
+
+
+def merge_layers(parts: list[Path], merged: Path) -> list[str]:
+    """Merge the layer sidecars of several traces (one per process) into
+    ``merged``'s: code tables are concatenated and every index shifted. A test
+    seen in several parts keeps the union of its lines and arcs, the sum of
+    its counts, and its first call sequence. Returns the layers merged."""
+    done = []
+    for layer in LAYERS:
+        found = [(part, data) for part in parts if (data := read_layer(part, layer)) is not None]
+        if not found:
+            continue
+        out: dict = {"codes": []}
+        for _, data in found:
+            shift = len(out["codes"])
+            out["codes"].extend(data["codes"])
+            _MERGE[layer](out, data, shift)
+        layer_path(merged, layer).write_text(json.dumps(out))
+        done.append(layer)
+    return done
+
+
+def _merge_sets(out: dict, data: dict, shift: int, key: str) -> None:
+    for test, per in data.get(key, {}).items():
+        target = out.setdefault(key, {}).setdefault(test, {})
+        for code, items in per.items():
+            code = str(int(code) + shift)
+            known = {tuple(x) if isinstance(x, list) else x for x in target.get(code, [])}
+            known.update(tuple(x) if isinstance(x, list) else x for x in items)
+            target[code] = sorted(list(x) if isinstance(x, tuple) else x for x in known)
+
+
+def _merge_lines(out: dict, data: dict, shift: int) -> None:
+    _merge_sets(out, data, shift, "lines")
+    _merge_sets(out, data, shift, "arcs")
+    out.setdefault("lines", {})
+    out.setdefault("arcs", {})
+
+
+def _merge_counts(key: str):
+    def merge(out: dict, data: dict, shift: int) -> None:
+        for test, per in data[key].items():
+            target = out.setdefault(key, {}).setdefault(test, {})
+            for code, counts in per.items():
+                code = str(int(code) + shift)
+                mine = target.setdefault(code, {})
+                for name, n in counts.items():
+                    if isinstance(n, list):  # exceptions: [raised, handled, unwound]
+                        old = mine.get(name, [0, 0, 0])
+                        mine[name] = [a + b for a, b in zip(old, n, strict=True)]
+                    else:
+                        mine[name] = mine.get(name, 0) + n
+        out.setdefault(key, {})
+
+    return merge
+
+
+def _merge_context(out: dict, data: dict, shift: int) -> None:
+    contexts = out.setdefault("contexts", [[ROOT, -1]])
+    offset = len(contexts) - 1  # the part's own root is not copied
+
+    def moved(ctx: int) -> int:
+        return ctx if ctx <= ROOT else ctx + offset
+
+    for parent, code in data["contexts"][1:]:
+        contexts.append([moved(parent), code + shift])
+    for test, per in data["counts"].items():
+        target = out.setdefault("counts", {}).setdefault(test, {})
+        for ctx, n in per.items():
+            key = str(moved(int(ctx)))
+            target[key] = target.get(key, 0) + n
+    out.setdefault("counts", {})
+
+
+def _merge_order(out: dict, data: dict, shift: int) -> None:
+    sequences = out.setdefault("sequences", {})
+    for test, seq in data["sequences"].items():
+        if test not in sequences:
+            sequences[test] = {**seq, "runs": [[c + shift, n] for c, n in seq["runs"]]}
+
+
+_MERGE = {
+    "lines": _merge_lines,
+    "exceptions": _merge_counts("exceptions"),
+    "values": _merge_counts("values"),
+    "context": _merge_context,
+    "order": _merge_order,
+}

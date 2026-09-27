@@ -245,14 +245,15 @@ def _swebench():
     return make_test_spec, get_logs_eval
 
 
-def traced_script(script: str) -> str:
+def traced_script(script: str, layers: tuple[str, ...] = ()) -> str:
     """The evaluation script with the tracer on for its test command only (not
-    for the pip install or git steps around it)."""
+    for the pip install or git steps around it), with the optional layers."""
     lines = script.splitlines()
     i = lines.index(_START)
+    extra = f"CB_TRACE_LAYERS={','.join(layers)} " if layers else ""
     lines[i + 1] = (
-        "CB_TRACE_ROOT=/testbed CB_TRACE_OUT=/cbout PYTHONPATH=/cb${PYTHONPATH:+:$PYTHONPATH} "
-        + lines[i + 1]
+        f"CB_TRACE_ROOT=/testbed CB_TRACE_OUT=/cbout {extra}"
+        "PYTHONPATH=/cb${PYTHONPATH:+:$PYTHONPATH} " + lines[i + 1]
     )
     return "\n".join(lines) + "\n"
 
@@ -283,21 +284,25 @@ def trace_all(
     jobs: int = 2,
     timeout: int = 3600,
     remove_images: bool = False,
+    layers: tuple[str, ...] = (),
+    retrace: bool = False,
     echo=print,
 ) -> list[dict]:
     """Trace every task in its image, ``jobs`` containers at a time (cached:
-    a traced workspace is skipped)."""
+    a traced workspace is skipped unless ``retrace``)."""
     from .run import read_status
 
     rows = {r["instance_id"]: r for r in fetch_dataset_for(tasks, workdir)}
     todo = [
-        t for t in tasks if not read_status(workspace(workdir, t.repo, t.base_commit)).get("traced")
+        t
+        for t in tasks
+        if retrace or not read_status(workspace(workdir, t.repo, t.base_commit)).get("traced")
     ]
     statuses: dict[str, dict] = {}
 
     def one(task: Task) -> dict:
         try:
-            return trace_instance(task, rows[task.id], workdir, timeout=timeout)
+            return trace_instance(task, rows[task.id], workdir, timeout=timeout, layers=layers)
         finally:
             if remove_images:
                 subprocess.run(["docker", "rmi", image(task.id)], capture_output=True)
@@ -325,11 +330,19 @@ def fetch_dataset_for(tasks: list[Task], workdir: Path) -> list[dict]:
     raise FileNotFoundError("import the tasks with `code-behaved-bench swebench` first")
 
 
-def trace_instance(task: Task, instance: dict, workdir: Path, *, timeout: int = 3600) -> dict:
+def trace_instance(
+    task: Task,
+    instance: dict,
+    workdir: Path,
+    *,
+    timeout: int = 3600,
+    layers: tuple[str, ...] = (),
+) -> dict:
     """Run and trace one instance's tests in its image; ingest into its workspace."""
     from ..graph import build
     from ..store import STATE_DIR
-    from ..tracing.records import outcomes_path
+    from ..tracing.layers import layer_path, merge_layers
+    from ..tracing.records import failures_path, outcomes_path
     from .failing import REPRO, _nodes_per_test
 
     make_test_spec, get_logs_eval = _swebench()
@@ -339,7 +352,8 @@ def trace_instance(task: Task, instance: dict, workdir: Path, *, timeout: int = 
         shutil.rmtree(run_dir)
     (run_dir / "cbout").mkdir(parents=True)
     spec = make_test_spec(instance)
-    script = traced_script(spec.eval_script) + f"chown -R {os.getuid()}:{os.getgid()} /cbout\n"
+    script = traced_script(spec.eval_script, layers)
+    script += f"chown -R {os.getuid()}:{os.getgid()} /cbout\n"
     (run_dir / "eval.sh").write_text(script)
     name = f"cb-{task.id.replace('__', '-')}-{os.getpid()}"
     img = image(task.id)
@@ -368,6 +382,12 @@ def trace_instance(task: Task, instance: dict, workdir: Path, *, timeout: int = 
             for i, part in enumerate(traces):
                 lines = part.read_text().splitlines(keepends=True)
                 out.writelines(lines if i == 0 else lines[1:])  # one header
+        stacks: dict[str, list] = {}
+        for part in traces:  # the legacy tracer keeps them when it runs settrace
+            if failures_path(part).exists():
+                stacks.update(json.loads(failures_path(part).read_text()))
+        failures_path(merged).write_text(json.dumps(stacks))
+        merged_layers = merge_layers(traces, merged)
         workloads = {
             w for line in merged.read_text().splitlines()[1:] for w in json.loads(line)["workloads"]
         }
@@ -383,10 +403,11 @@ def trace_instance(task: Task, instance: dict, workdir: Path, *, timeout: int = 
         report = build.ingest(ws, merged)
         f2p = set().union(*(match_tests(t, workloads) for t in task.fail_to_pass))
         failing = sorted(w for w in f2p if outcomes.get(w) == "failed")
-        nodes, _ = _nodes_per_test(ws, merged)
+        nodes, node_stacks = _nodes_per_test(ws, merged)
         repro = {
             "exit": code,
-            "tests": {w: {"outcome": "failed", "nodes": sorted(nodes.get(w, ())), "stack": []}
+            "tests": {w: {"outcome": "failed", "nodes": sorted(nodes.get(w, ())),
+                          "stack": node_stacks.get(w, [])}
                       for w in failing},
         }  # fmt: skip
         (ws / STATE_DIR / REPRO).write_text(json.dumps(repro))
@@ -399,9 +420,12 @@ def trace_instance(task: Task, instance: dict, workdir: Path, *, timeout: int = 
             f2p=len(task.fail_to_pass),
             f2p_matched=len(f2p),
             f2p_failing=len(failing),
+            layers=merged_layers,
+            stacks=sum(bool(node_stacks.get(w)) for w in failing),
         )
         for part in traces:
-            part.unlink()
+            for path in (part, failures_path(part), *(layer_path(part, x) for x in merged_layers)):
+                path.unlink(missing_ok=True)
         merged.unlink()
     status["seconds"] = round(time.monotonic() - started, 1)
     (ws / STATE_DIR / "bench-status.json").write_text(json.dumps(status, indent=2))

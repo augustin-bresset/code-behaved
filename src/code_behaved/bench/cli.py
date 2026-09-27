@@ -264,6 +264,10 @@ def swebench_command(
 @click.option("-j", "--jobs", default=2, show_default=True, help="Containers at once.")
 @click.option("--timeout", default=3600, show_default=True, help="Max seconds per instance.")
 @click.option("--remove-images", is_flag=True, help="Delete each image after use (disk).")
+@click.option(
+    "-l", "--layers", default="", help="Trace layers, comma-separated (see `code-behaved trace`)."
+)
+@click.option("--retrace", is_flag=True, help="Trace again the tasks already traced.")
 @_WORKDIR
 def swebench_trace_command(
     tasks: Path,
@@ -272,13 +276,27 @@ def swebench_trace_command(
     jobs: int,
     timeout: int,
     remove_images: bool,
+    layers: str,
+    retrace: bool,
     workdir: Path,
 ) -> None:
     """Run each SWE-bench task's tests in its official image, traced."""
+    from ..tracing.layers import LAYERS
+
+    chosen_layers = LAYERS if layers == "all" else tuple(x for x in layers.split(",") if x)
+    if set(chosen_layers) - set(LAYERS):
+        raise click.BadParameter(f"known layers: {', '.join(LAYERS)}", param_hint="--layers")
     chosen = [t for t in read_tasks(tasks) if not instances or t.id in instances]
     chosen = chosen[:limit] if limit else chosen
     statuses = swebench.trace_all(
-        chosen, workdir, jobs=jobs, timeout=timeout, remove_images=remove_images, echo=click.echo
+        chosen,
+        workdir,
+        jobs=jobs,
+        timeout=timeout,
+        remove_images=remove_images,
+        layers=chosen_layers,
+        retrace=retrace,
+        echo=click.echo,
     )
     reproduced = sum(s.get("f2p_failing", 0) > 0 for s in statuses)
     click.echo(f"{sum(s['traced'] for s in statuses)} traced, {reproduced} reproduced")
