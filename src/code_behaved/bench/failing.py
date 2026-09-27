@@ -154,12 +154,20 @@ def ochiai(failing: list[set[str]], passing: Counter[str]) -> dict[str, float]:
     return {u: n / math.sqrt(len(failing) * (n + passing[u])) for u, n in ef.items()}
 
 
+def failing_names(repro: dict) -> set[str]:
+    """The fix's tests that fail on the base code."""
+    return {name for name, t in repro.get("tests", {}).items() if t["outcome"] == "failed"}
+
+
 class FailingTests:
     """The spectra of one task: units run by each failing test of the fix,
     and how many passing tests (the base suite, plus the fix's tests that
     already pass) run each unit."""
 
     def __init__(self, repro: dict, store: Store, corpus: Corpus) -> None:
+        self.layers = None  # a LayerSpectra, when the traces have layers
+        self._layer_scores: dict[str, dict[str, float]] = {}
+
         def units(nodes) -> set[str]:
             return {u for n in nodes if (u := corpus.unit_of(n))}
 
@@ -196,6 +204,11 @@ class FailingTests:
     def scores(self) -> dict[str, float]:
         return ochiai(self.failing, self.passing)
 
+    def layer_scores(self, layer: str) -> dict[str, float]:
+        if layer not in self._layer_scores:
+            self._layer_scores[layer] = self.layers.scores(layer) if self.layers else {}
+        return self._layer_scores[layer]
+
     def crashed(self) -> bool:
         """A failing test raised inside project code: there is a traceback to read."""
         return bool(self.stacks)
@@ -215,6 +228,13 @@ def rank_scores(retriever: Retriever, spectra: FailingTests, method: str, query:
         return retriever.scores(method, query)
     if "stack" in method:
         return _stack_scores(retriever, spectra, method, query)
+    if "sbfl-" in method:  # a trace layer's spectrum (layer_spectra.py)
+        text, _, layer = method.partition("sbfl-")
+        suspect = normalise(spectra.layer_scores(layer))
+        if not text:
+            return suspect
+        backend = "dense" if text.startswith("dense") else "bm25"
+        return _add(normalise(retriever.text_scores(backend, query)), suspect)
     suspect = normalise(spectra.scores())
     if method == "sbfl":
         return suspect

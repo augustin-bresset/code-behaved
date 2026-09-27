@@ -18,6 +18,8 @@ from .corpus import rank
 from .failing import FailingTests, read_repro
 from .fusion import Sample, cross_validate
 from .history import ancestors, is_git_repository, unit_history
+from .layer_spectra import LayerSpectra
+from .layer_spectra import methods as layer_methods
 from .metrics import bootstrap, evaluate
 from .mine import checkout, workspace
 from .retrieval import SEEDS, Retriever
@@ -197,7 +199,11 @@ def run(
                 repro = read_repro(ws)
                 if repro is not None and status.get("traced"):
                     spectra = FailingTests(repro, store, retriever.corpus)
+                    spectra.layers = LayerSpectra(
+                        store, retriever.corpus, failing.failing_names(repro)
+                    )
                     task_row["reproduced"] = bool(spectra)
+                    task_row["layers"] = list(spectra.layers.available())
                     if spectra:
                         task_row["gold_in_failing"] = len(gold & spectra.executed()) / len(gold)
                         task_row["crashed"] = spectra.crashed()
@@ -291,7 +297,8 @@ def _failing_rows(
         if regime == "message":
             continue
         query = task.query(regime)
-        cases = [(FAILING, failing.METHODS + (failing.DENSE_METHODS if dense else ()))]
+        extra = layer_methods(spectra.layers.available(), dense=dense) if spectra.layers else ()
+        cases = [(FAILING, failing.METHODS + (failing.DENSE_METHODS if dense else ()) + extra)]
         if spectra.crashed():
             cases.append((STACK, failing.STACK_METHODS))
         for suffix, methods in cases:

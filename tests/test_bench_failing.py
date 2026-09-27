@@ -78,3 +78,75 @@ def test_stack_scores(traced_repo: Path):
             "toypkg.api:run_pipeline": 1 / 3,
         }
     )
+
+
+CALC = """\
+def classify(x):
+    if x < 0:
+        return "neg"
+    return "pos"
+
+
+def describe(x):
+    return classify(x).upper()
+"""
+
+CALC_TESTS = """\
+from pkg.calc import classify, describe
+
+
+def test_pos():
+    assert describe(3) == "POS"
+
+
+def test_zero():
+    assert classify(0) == "pos"
+
+
+def test_neg():
+    assert describe(-1) == "NEGATIVE"
+"""
+
+
+def test_layer_spectra_see_the_branch_only_the_failing_test_takes(tmp_path: Path):
+    """Every test runs classify, so its unit spectrum is diluted; only the
+    failing test takes its `x < 0` branch, which lines and arcs single out."""
+    import sys
+
+    from code_behaved.bench.corpus import Corpus
+    from code_behaved.bench.layer_spectra import LAYERS, LayerSpectra, methods
+    from code_behaved.graph import build
+    from code_behaved.store import Store
+    from code_behaved.tracing.runner import run_pytest
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "pkg" / "calc.py").write_text(CALC)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_calc.py").write_text(CALC_TESTS)
+    build.index(tmp_path)
+    out = tmp_path / ".code-behaved" / "trace.jsonl"
+    quiet = ("-q", "-p", "no:cacheprovider")
+    assert run_pytest(tmp_path, out, sys.executable, quiet, layers=("lines", "values")) == 1
+    build.ingest(tmp_path, out)
+    store = Store.open(tmp_path)
+    try:
+        corpus = Corpus(tmp_path, store)
+        spectra = LayerSpectra(store, corpus, {"tests/test_calc.py::test_neg"})
+        assert spectra.available() == ("lines", "arcs", "values")
+        units = {"pkg.calc:classify", "pkg.calc:describe"}
+
+        def best(scores: dict[str, float]) -> str:
+            return max(units, key=lambda u: scores.get(u, 0.0))
+
+        assert best(spectra.scores("lines")) == "pkg.calc:classify"
+        assert spectra.scores("arcs")["pkg.calc:classify"] == 1.0
+        assert best(spectra.scores("layers")) == "pkg.calc:classify"
+    finally:
+        store.close()
+    assert set(LAYERS) >= {"lines", "arcs"}
+    assert methods(("lines",), dense=True) == (
+        "sbfl-lines", "bm25+sbfl-lines", "dense+sbfl-lines",
+        "sbfl-layers", "bm25+sbfl-layers", "dense+sbfl-layers",
+    )  # fmt: skip
+    assert methods(()) == ()
