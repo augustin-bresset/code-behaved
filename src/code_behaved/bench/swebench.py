@@ -301,11 +301,15 @@ def trace_all(
     statuses: dict[str, dict] = {}
 
     def one(task: Task) -> dict:
+        img = image(task.id)
+        present = not subprocess.run(
+            ["docker", "image", "inspect", img], capture_output=True
+        ).returncode
         try:
             return trace_instance(task, rows[task.id], workdir, timeout=timeout, layers=layers)
         finally:
-            if remove_images:
-                subprocess.run(["docker", "rmi", image(task.id)], capture_output=True)
+            if remove_images and not present:  # images already there stay (other campaigns)
+                subprocess.run(["docker", "rmi", img], capture_output=True)
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for task, status in zip(todo, pool.map(one, todo), strict=True):

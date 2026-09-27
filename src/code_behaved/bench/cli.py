@@ -263,7 +263,9 @@ def swebench_command(
 @click.option("--limit", type=int, help="At most this many tasks.")
 @click.option("-j", "--jobs", default=2, show_default=True, help="Containers at once.")
 @click.option("--timeout", default=3600, show_default=True, help="Max seconds per instance.")
-@click.option("--remove-images", is_flag=True, help="Delete each image after use (disk).")
+@click.option(
+    "--remove-images", is_flag=True, help="Delete each image it pulled, after use (disk)."
+)
 @click.option(
     "-l", "--layers", default="", help="Trace layers, comma-separated (see `code-behaved trace`)."
 )
