@@ -109,7 +109,31 @@ Paired against dense, Δ mean [95% CI] (wins / ties / losses):
 
 - **The dense retriever is the stronger text signal.** Against BM25: +0.09 MRR and +0.11 recall@8ktok (significant), file acc@1 0.60 against 0.44. It stays below SweRank's published CodeRankEmbed numbers. Their setting differs: Lite rather than Verified, functions only, and their own truncation.
 - **The failing execution still adds recall over a dense retriever:** +0.12 recall@8ktok with SBFL, +0.16 with SBFL and graphs. dense + SBFL + graphs has the best recall@8ktok of the whole benchmark, 0.86. Its MRR gain (+0.08) is no longer significant, whereas over BM25 SBFL gains +0.18.
-- **Graphs trade precision for recall over dense:** −0.05 MRR and +0.06 recall@8ktok, both significant. Over BM25 they cost no MRR. The fusion recipe is the one built for BM25, and normalised dense scores decay more slowly down the ranking. The 2nd, 10th and 100th units score 0.97, 0.80 and 0.57 of the top one, against 0.84, 0.60 and 0.37 for BM25 (medians over 10 tasks). So graph votes and SBFL reorder dense's top more easily. A fusion calibrated to the score shape remains to be tested.
+- **Graphs trade precision for recall over dense:** −0.05 MRR and +0.06 recall@8ktok, both significant. Over BM25 they cost no MRR. The fusion recipe is the one built for BM25, and normalised dense scores decay more slowly down the ranking. The 2nd, 10th and 100th units score 0.97, 0.80 and 0.57 of the top one, against 0.84, 0.60 and 0.37 for BM25 (medians over 10 tasks). So graph votes and SBFL reorder dense's top more easily.
+
+**Dense scores calibrated to BM25's decay (`--dense-power 2`).** Squaring the normalised cosines leaves the dense ranking unchanged. It brings their decay to BM25's (0.94, 0.64 and 0.32 at ranks 2, 10 and 100). The exponent comes from score shapes, not from gold labels. It was chosen after the uncalibrated run above, so it still has to be confirmed on the mined benchmarks. Full report: `report-dense2-traced.md`.
+
+| query | method | acc@1 | acc@5 | MRR | recall@8ktok | file acc@1 |
+|---|---|---|---|---|---|---|
+| issue | dense | 0.27 | 0.51 | 0.47 | 0.72 | 0.60 |
+| issue | dense + fusion (all graphs) | 0.27 | 0.51 | 0.47 | **0.78** | **0.64** |
+| issue + test | BM25 + SBFL | 0.32 | **0.54** | 0.54 | 0.73 | 0.60 |
+| issue + test | dense + SBFL | **0.40** | 0.51 | **0.55** | 0.84 | **0.64** |
+| issue + test | dense + SBFL + graphs | 0.36 | 0.52 | 0.53 | **0.86** | 0.63 |
+
+Paired against dense, Δ mean [95% CI] (wins / ties / losses):
+
+| query | method | MRR | acc@1 | recall@8ktok |
+|---|---|---|---|---|
+| issue | + fusion (all graphs) | +0.001 [−0.031, +0.032] | +0.00 | +0.066 [+0.025, +0.116] (10/90/0) |
+| issue + test | + SBFL | **+0.110 [+0.031, +0.194]** (43/32/16) | **+0.12 [+0.03, +0.21]** | **+0.141 [+0.073, +0.224]** (18/69/4) |
+| issue + test | + SBFL + graphs | +0.086 [+0.008, +0.170] | +0.09 [+0.00, +0.19] | **+0.162 [+0.074, +0.255]** (22/63/6) |
+
+- **With the calibration, the failing execution adds significantly on every measure over a strong dense retriever.**
+  - Tasks with the bug ranked first go from 27% to 40%.
+  - MRR: +0.11. recall@8ktok: +0.14.
+  - dense + SBFL also beats BM25 + SBFL on recall@8ktok (+0.11, significant) and acc@1 (+0.08).
+- **Graphs become a free recall gain:** +0.07 recall@8ktok, 10 wins and no loss, with MRR unchanged (it had lost 0.05 uncalibrated). Over dense + SBFL, graphs add only +0.02 recall (not significant).
 
 ## Agent A/B on SWE-bench
 
