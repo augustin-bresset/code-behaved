@@ -218,3 +218,80 @@ def test_legacy_tracer_records_the_same_layers(toyrepo: Path, tmp_path: Path):
     stacks = json.loads(failures_path(trace).read_text())
     assert list(stacks) == ["tests/test_errors.py::test_broken"]
     assert "tests/test_errors.py::test_broken" in json.loads(failures_path(out).read_text())
+
+
+def test_encodings_roundtrip():
+    from code_behaved.graph.layers import (
+        decode_lines,
+        decode_pairs,
+        decode_runs,
+        encode_lines,
+        encode_pairs,
+        encode_runs,
+    )
+
+    lines = [10, 11, 17, 109]
+    blob = encode_lines(lines, 10)
+    assert len(blob) == 13 and decode_lines(blob, 10) == lines
+    pairs = [(12, 10), (11, 40000)]
+    assert decode_pairs(encode_pairs(pairs[:1], 10), 10) == pairs[:1]
+    assert encode_pairs(pairs[:1], 10)[:1] == b"h"
+    assert decode_pairs(encode_pairs(pairs, 10), 10) == pairs  # widened to int32
+    assert decode_runs(encode_runs([(3, 1), (7, 250)])) == [(3, 1), (7, 250)]
+    with pytest.raises(ValueError):
+        encode_lines([9], 10)
+
+
+def test_layers_are_stored_against_the_graph(toyrepo: Path):
+    from code_behaved.graph import build
+    from code_behaved.graph.layers import LAYER_TABLES, read_contexts, read_lines, read_order
+    from code_behaved.store import Store
+    from code_behaved.tracing.runner import run_pytest
+
+    (toyrepo / "tests" / "test_errors.py").write_text(ERRORS_TEST)
+    build.index(toyrepo)
+    out = toyrepo / ".code-behaved" / "trace.jsonl"
+    run_pytest(toyrepo, out, sys.executable, ("-q", "-p", "no:cacheprovider"), layers=LAYERS)
+    report = build.ingest(toyrepo, out)
+    assert report.layers == LAYERS
+    store = Store.open(toyrepo)
+    try:
+        test = "tests/test_misc.py::test_dispatch"
+        stored = {(t, n): ls for t, n, ls, _ in read_lines(store)}
+        sidecar = comparable(out, "lines")
+        assert stored[test, "toypkg.registry:dispatch"] == sidecar[test, "dispatch"]
+        paths = set(read_contexts(store).values())
+        assert (
+            "test_misc:test_dispatch",
+            "toypkg.registry:dispatch",
+            "toypkg.registry:negate",
+        ) in paths
+        assert [n for n, _ in read_order(store)[test]] == [
+            "test_misc:test_dispatch",
+            "toypkg.registry:dispatch",
+            "toypkg.helpers:log",
+            "toypkg.registry:negate",
+        ]
+        errors = store.conn.execute(
+            """SELECT s.node, e.raised, e.handled, e.unwound FROM trace_exceptions e
+               JOIN symbols s ON s.id = e.symbol WHERE e.exception = 'KeyError'"""
+        ).fetchall()
+        assert {tuple(r) for r in errors} == {
+            ("toypkg.registry:dispatch", 1, 0, 1),
+            ("test_errors:lookup", 1, 1, 0),
+        }
+        symbols = dict(store.conn.execute("SELECT node, id FROM symbols"))
+        rows = {t: store.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                for t in LAYER_TABLES.values()}  # fmt: skip
+    finally:
+        store.close()
+    build.index(toyrepo)  # re-indexing and re-ingesting keep the handles
+    build.ingest(toyrepo, out)
+    store = Store.open(toyrepo)
+    try:
+        assert dict(store.conn.execute("SELECT node, id FROM symbols")) == symbols
+        again = {t: store.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                 for t in LAYER_TABLES.values()}  # fmt: skip
+        assert again == rows and all(rows.values())
+    finally:
+        store.close()

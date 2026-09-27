@@ -29,6 +29,7 @@ class IngestReport:
     edges: int = 0
     skipped: Counter = field(default_factory=Counter)  # reason -> frames
     dynamic_only: list[str] = field(default_factory=list)
+    layers: tuple[str, ...] = ()  # sidecar layers found and stored
 
 
 def index(repo: Path) -> IndexReport:
@@ -108,7 +109,10 @@ class FrameMapper:
 
 
 def ingest(repo: Path, trace_path: Path, *, append: bool = False) -> IngestReport:
-    """Map every traced frame onto a graph node and store the observations."""
+    """Map every traced frame onto a graph node and store the observations,
+    with the layer sidecars next to the trace."""
+    from .layers import ingest_layers
+
     repo = repo.resolve()
     store = Store.open(repo)
     report = IngestReport()
@@ -133,6 +137,7 @@ def ingest(repo: Path, trace_path: Path, *, append: bool = False) -> IngestRepor
             resolve.dyn_nodes, dict(dyn_edges), dict(trace_edges), outcomes=outcomes, append=append
         )
         store.merge_dynamic()
+        report.layers = ingest_layers(store, trace_path, resolve).layers
         report.traces = store.conn.execute("SELECT COUNT(*) FROM traces").fetchone()[0]
         report.edges = len(dyn_edges)
         report.skipped = resolve.skipped

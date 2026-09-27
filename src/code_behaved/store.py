@@ -52,7 +52,39 @@ CREATE TABLE IF NOT EXISTS trace_edges(
 CREATE VIEW IF NOT EXISTS trace_nodes AS
     SELECT trace_id, source AS node_id FROM trace_edges
     UNION SELECT trace_id, target FROM trace_edges;
+
+-- Trace layers (graph/layers.py). Nodes are referred to by a stable integer
+-- handle, kept across re-indexing and re-ingesting.
+CREATE TABLE IF NOT EXISTS symbols(id INTEGER PRIMARY KEY, node TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS trace_lines(
+    trace_id INTEGER NOT NULL, symbol INTEGER NOT NULL, base INTEGER NOT NULL,
+    lines BLOB NOT NULL, arcs BLOB, PRIMARY KEY(trace_id, symbol)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS trace_exceptions(
+    trace_id INTEGER NOT NULL, symbol INTEGER NOT NULL, exception TEXT NOT NULL,
+    raised INTEGER NOT NULL, handled INTEGER NOT NULL, unwound INTEGER NOT NULL,
+    PRIMARY KEY(trace_id, symbol, exception)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS trace_values(
+    trace_id INTEGER NOT NULL, symbol INTEGER NOT NULL, shape TEXT NOT NULL,
+    count INTEGER NOT NULL, PRIMARY KEY(trace_id, symbol, shape)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS contexts(
+    id INTEGER PRIMARY KEY, parent INTEGER NOT NULL, symbol INTEGER NOT NULL,
+    UNIQUE(parent, symbol));
+CREATE TABLE IF NOT EXISTS trace_contexts(
+    trace_id INTEGER NOT NULL, context INTEGER NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY(trace_id, context)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS trace_order(
+    trace_id INTEGER PRIMARY KEY, runs BLOB NOT NULL, total INTEGER NOT NULL,
+    truncated INTEGER NOT NULL);
 """
+
+_LAYER_TABLES = (
+    "trace_lines",
+    "trace_exceptions",
+    "trace_values",
+    "trace_contexts",
+    "trace_order",
+    "contexts",
+)
 
 
 class StoreNotFound(FileNotFoundError):
@@ -135,7 +167,7 @@ class Store:
         ``trace_edges``: (trace name, source, target) -> count."""
         with self.conn:
             if not append:
-                for table in ("dyn_nodes", "dyn_edges", "traces", "trace_edges"):
+                for table in ("dyn_nodes", "dyn_edges", "traces", "trace_edges", *_LAYER_TABLES):
                     self.conn.execute(f"DELETE FROM {table}")
             self.conn.executemany(
                 "INSERT OR IGNORE INTO dyn_nodes VALUES (?,?,?,?,?,?)",
