@@ -71,5 +71,13 @@ def test_rerank_asks_each_stage_once(history: Path, tmp_path: Path):
 
     broke = rerank(tasks, workdir, stages, tmp_path / "b.jsonl", ask=ask, max_cost=0, echo=quiet)
     assert len(prompts) == 2 and not broke  # no budget: nothing asked
+
+    def dear(text: str) -> dict:
+        prompts.append(text)
+        return {"ranking": [1], "cost_usd": 1.0, "input_tokens": 1, "output_tokens": 1}
+
+    three = [*stages, Stage.parse("bm25+sbfl:3")]
+    rerank(tasks, workdir, three, tmp_path / "c.jsonl", ask=dear, jobs=1, max_cost=1.5, echo=quiet)
+    assert len(prompts) == 4  # $1, then $2 >= $1.5: the third is not asked
     text = summary(rows)
     assert "bm25+sbfl-lines>llm@3+context" in text and "against its first stage" in text

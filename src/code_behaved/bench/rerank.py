@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 from collections import defaultdict
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -161,8 +161,12 @@ def context_notes(
 # ---------------------------------------------------------------------- LLM
 
 
-def ask_claude(text: str, model: str = "haiku", timeout: int = 300) -> dict:
-    """One tool-less ``claude -p`` call: the ranking, what it cost, its tokens."""
+def ask_claude(
+    text: str, model: str = "haiku", timeout: int = 300, thinking: int | None = None
+) -> dict:
+    """One tool-less ``claude -p`` call: the ranking, what it cost, its tokens.
+    ``thinking`` caps the thinking tokens (0: none); by default Claude Code's
+    own budget, which on these prompts made the answer's cost."""
     cmd = [
         "claude", "-p", "--model", model, "--tools", "",
         "--system-prompt", SYSTEM, "--json-schema", json.dumps(SCHEMA),
@@ -171,6 +175,8 @@ def ask_claude(text: str, model: str = "haiku", timeout: int = 300) -> dict:
     ]  # fmt: skip
     # An independent session: nothing inherited from a Claude Code running us.
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+    if thinking is not None:
+        env["MAX_THINKING_TOKENS"] = str(thinking)
     for _ in range(2):  # one retry, for API errors
         try:
             done = subprocess.run(
@@ -221,7 +227,8 @@ def rerank(
 ) -> list[dict]:
     """Ask every stage on every reproduced task (resuming ``output``); one row
     per first-stage ranking and one per LLM answer. Stops asking once
-    ``max_cost`` dollars are spent."""
+    ``max_cost`` dollars are spent (it may go over by the ``jobs`` calls out
+    when it is reached)."""
     rows = [json.loads(line) for line in output.read_text().splitlines()] if output.exists() else []
     done = {(r["task"], r["method"]) for r in rows}
     spent = sum(r.get("cost_usd", 0.0) for r in rows)
@@ -239,9 +246,15 @@ def rerank(
         with output.open("a") as fh:
             fh.write(json.dumps(row) + "\n")
 
-    def collect(wait: bool) -> None:
+    def collect(until: int) -> None:
+        """Record the answers in, waiting until at most ``until`` calls are out."""
+        while len(pending) > until:
+            wait([p[0] for p in pending], return_when=FIRST_COMPLETED)
+            collect_done()
+
+    def collect_done() -> None:
         nonlocal spent
-        for item in [p for p in pending if wait or p[0].done()]:
+        for item in [p for p in pending if p[0].done()]:
             future, row, candidates, rest, gold, view = item
             answer = future.result()
             spent += answer["cost_usd"]
@@ -283,9 +296,11 @@ def rerank(
                     for stage in stages:
                         if (task.id, stage.name) in done:
                             continue
+                        # At most `jobs` calls out: the budget is known before the next one.
+                        collect(until=jobs - 1)
                         if max_cost is not None and spent >= max_cost:
                             echo(f"stopped: ${spent:.2f} spent, the budget is ${max_cost:.2f}")
-                            collect(wait=True)
+                            collect(until=0)
                             return rows
                         scores = failing.rank_scores(retriever, spectra, stage.method, query)
                         ranking = rank(retriever.corpus, scores)
@@ -324,10 +339,10 @@ def rerank(
                         }
                         pending.append((pool.submit(ask, text), row, candidates, rest, gold, view))
                         done.add((task.id, stage.name))
-                    collect(wait=False)
+                    collect_done()
             finally:
                 store.close()
-        collect(wait=True)
+        collect(until=0)
     return rows
 
 

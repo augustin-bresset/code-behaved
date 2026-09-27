@@ -189,6 +189,7 @@ def report_command(results: Path, output: Path | None, baseline: str) -> None:
     help="METHOD:K[:test][:context], e.g. dense:30 or dense+sbfl-lines:30:context.",
 )
 @click.option("--model", default="haiku", show_default=True)
+@click.option("--thinking", type=int, help="Max thinking tokens (0: none) [default: Claude's].")
 @click.option("-j", "--jobs", default=4, show_default=True, help="LLM calls at once.")
 @click.option("--dense-power", default=2.0, show_default=True)
 @click.option("--max-cost", type=float, help="Stop asking once this many USD are spent.")
@@ -199,6 +200,7 @@ def rerank_command(
     output: Path,
     stages: tuple[str, ...],
     model: str,
+    thinking: int | None,
     jobs: int,
     dense_power: float,
     max_cost: float | None,
@@ -216,7 +218,7 @@ def rerank_command(
         workdir,
         [rerank.Stage.parse(s) for s in stages],
         output,
-        ask=partial(rerank.ask_claude, model=model),
+        ask=partial(rerank.ask_claude, model=model, thinking=thinking),
         jobs=jobs,
         dense_power=dense_power,
         max_cost=max_cost,
