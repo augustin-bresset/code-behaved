@@ -190,3 +190,15 @@ def test_swebench_traced_script_and_test_names():
         "sympy/core/tests/test_basic.py::test_immutable"
     }
     assert match_tests("A docstring, not a name.", workloads) == set()
+
+
+def test_swebench_trace_cached_per_layers():
+    from code_behaved.bench.swebench import traced_with
+
+    assert not traced_with({}, ())
+    assert not traced_with({"traced": False, "layers": ["lines"]}, ())
+    assert traced_with({"traced": True}, ())
+    assert not traced_with({"traced": True}, ("lines",))  # traced before the layers
+    layered = {"traced": True, "layers": ["lines", "exceptions"]}
+    assert traced_with(layered, ("lines",)) and traced_with(layered, ())
+    assert not traced_with(layered, ("lines", "values"))

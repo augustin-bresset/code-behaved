@@ -277,6 +277,11 @@ def match_tests(name: str, workloads: set[str]) -> set[str]:
     return {w for w in workloads if w.endswith(f"::{name}")}
 
 
+def traced_with(status: dict, layers: tuple[str, ...]) -> bool:
+    """Whether a workspace's status says it was traced with at least these layers."""
+    return bool(status.get("traced")) and set(layers) <= set(status.get("layers", ()))
+
+
 def trace_all(
     tasks: list[Task],
     workdir: Path,
@@ -289,14 +294,16 @@ def trace_all(
     echo=print,
 ) -> list[dict]:
     """Trace every task in its image, ``jobs`` containers at a time (cached:
-    a traced workspace is skipped unless ``retrace``)."""
+    a workspace traced with these layers is skipped unless ``retrace``, so an
+    interrupted run picks up where it stopped)."""
     from .run import read_status
 
     rows = {r["instance_id"]: r for r in fetch_dataset_for(tasks, workdir)}
     todo = [
         t
         for t in tasks
-        if retrace or not read_status(workspace(workdir, t.repo, t.base_commit)).get("traced")
+        if retrace
+        or not traced_with(read_status(workspace(workdir, t.repo, t.base_commit)), layers)
     ]
     statuses: dict[str, dict] = {}
 
