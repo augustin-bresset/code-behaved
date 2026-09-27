@@ -476,24 +476,40 @@ def report(rows: list[dict], baseline: str = "bm25") -> str:
                 cells = by.get((regime, method))
                 if method == against or not cells:
                     continue
-                shared = sorted(cells.keys() & base.keys())
-                parts = []
-                for col in KEY:
-                    deltas = [cells[t][col] - base[t][col] for t in shared]
-                    mean, low, high = bootstrap(deltas)
-                    wins = sum(d > 1e-9 for d in deltas)
-                    losses = sum(d < -1e-9 for d in deltas)
-                    parts.append(
-                        f"{col} {mean:+.3f} [{low:+.3f}, {high:+.3f}] "
-                        f"{wins}/{len(deltas) - wins - losses}/{losses}"
-                    )
-                lines.append(f"- {method}: " + "; ".join(parts))
+                lines.append(f"- {method}: " + _paired(cells, base))
+        # A layer's spectrum against the unit spectrum with the same text signal,
+        # each on the tasks both answered (a layer is missing where the failing
+        # tests left nothing in it, e.g. no exception).
+        layered = [m for m in methods if "sbfl-" in m and (regime, m) in by]
+        if layered:
+            lines += ["", "Each layer against the unit spectrum (sbfl, bm25+sbfl, dense+sbfl):", ""]
+            for method in layered:
+                unit = by.get((regime, method.partition("sbfl-")[0] + "sbfl"))
+                if unit:
+                    cols = ("acc@1", *KEY)
+                    lines.append(f"- {method}: " + _paired(by[regime, method], unit, cols))
         lines.append("")
         lines += _reach_table([r for r in rows if r["kind"] == "reach" and r["regime"] == regime])
         lines += _weights_table(
             [r for r in rows if r["kind"] == "weights" and r["regime"] == regime]
         )
     return "\n".join(lines)
+
+
+def _paired(cells: dict[str, dict], base: dict[str, dict], cols: tuple[str, ...] = KEY) -> str:
+    """Per metric, Δ mean [95% CI] and wins/ties/losses over the shared tasks."""
+    shared = sorted(cells.keys() & base.keys())
+    parts = [f"n={len(shared)}"]
+    for col in cols:
+        deltas = [cells[t][col] - base[t][col] for t in shared]
+        mean, low, high = bootstrap(deltas)
+        wins = sum(d > 1e-9 for d in deltas)
+        losses = sum(d < -1e-9 for d in deltas)
+        parts.append(
+            f"{col} {mean:+.3f} [{low:+.3f}, {high:+.3f}] "
+            f"{wins}/{len(deltas) - wins - losses}/{losses}"
+        )
+    return "; ".join(parts)
 
 
 def _weights_table(folds: list[dict]) -> list[str]:

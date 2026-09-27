@@ -70,6 +70,7 @@ def test_failing_test_regime_with_layers(history: Path, tmp_path: Path):
     assert "lines" in task["layers"]
     found = {(r["regime"], r["method"]): r for r in rows if r["kind"] == "result"}
     assert found["masked+test", "sbfl-lines"]["gold_ranks"]["pkg.core:parse"] == 1
+    assert "- sbfl-lines: n=1; acc@1" in bench.report(rows)  # paired with the unit spectrum
 
 
 def test_a_fix_without_tests(history: Path, tmp_path: Path):
