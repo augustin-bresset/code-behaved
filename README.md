@@ -42,6 +42,8 @@ Symbols can be given as a full id (`pkg.mod:Class.method`), as a `mod:qualname` 
 
 `code-behaved index` rebuilds only the static side. Existing traces are re-merged, not lost.
 
+The index stores each node id once, as an integer handle, and each module or file name once. Tables refer to them by number, and views give the names back (`nodes`, `edges`, `trace_edges`), so an index takes 19 MB instead of 51 MB on a sympy instance. An index in the former layout is converted when first opened.
+
 ## How it works
 
 ```

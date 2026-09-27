@@ -83,19 +83,6 @@ class LayerReport:
     rows: int = 0
 
 
-class _Symbols:
-    def __init__(self, store: Store) -> None:
-        self.conn = store.conn
-        self.ids = {r[1]: r[0] for r in self.conn.execute("SELECT id, node FROM symbols")}
-
-    def __call__(self, node: str) -> int:
-        sid = self.ids.get(node)
-        if sid is None:
-            cur = self.conn.execute("INSERT INTO symbols(node) VALUES (?)", (node,))
-            sid = self.ids[node] = cur.lastrowid
-        return sid
-
-
 def ingest_layers(store: Store, trace: Path, resolve: FrameMapper) -> LayerReport:
     """Store every layer sidecar found next to ``trace`` (after its calls were
     ingested, which registered the tests)."""
@@ -109,7 +96,11 @@ def ingest_layers(store: Store, trace: Path, resolve: FrameMapper) -> LayerRepor
         for r in conn.execute("SELECT id, line_start FROM nodes WHERE line_start IS NOT NULL")
     }
     with conn:
-        symbols = _Symbols(store)
+        known = store.symbol_ids([])
+
+        def symbols(node: str) -> int:
+            return known[node] if node in known else store.symbol_ids([node])[node]
+
         tests: set[str] = set()
         for data in found.values():
             for key in ("lines", "exceptions", "values", "counts", "sequences"):

@@ -162,13 +162,16 @@ def shortest_path(
 
 def tests_for(store: Store, nid: str) -> list[dict]:
     """Tests whose trace contains ``nid``, with the calls it received there."""
+    symbol = store.conn.execute("SELECT id FROM symbols WHERE node = ?", (nid,)).fetchone()
+    if symbol is None:
+        return []
     rows = store.conn.execute(
         """SELECT t.name AS test, t.outcome AS outcome,
                   COALESCE(SUM(CASE WHEN te.target = :n THEN te.count END), 0) AS calls
-           FROM trace_edges te JOIN traces t ON t.id = te.trace_id
+           FROM trace_edge_rows te JOIN traces t ON t.id = te.trace_id
            WHERE te.target = :n OR te.source = :n
            GROUP BY t.id ORDER BY calls DESC, t.name""",
-        {"n": nid},
+        {"n": symbol[0]},
     )
     return [{"test": r["test"], "calls": r["calls"], "outcome": r["outcome"]} for r in rows]
 
@@ -179,45 +182,51 @@ def stats(store: Store) -> dict:
     def scalar(sql: str) -> int:
         return c.execute(sql).fetchone()[0] or 0
 
+    # Counts only: on the integer tables, no names needed.
     by_type = {
         r[0]: r[1]
-        for r in c.execute("SELECT type, COUNT(*) FROM nodes WHERE dynamic_only = 0 GROUP BY type")
+        for r in c.execute(
+            "SELECT type, COUNT(*) FROM node_rows WHERE dynamic_only = 0 GROUP BY type"
+        )
     }
-    executed = "(SELECT source FROM dyn_edges UNION SELECT target FROM dyn_edges)"
+    executed = "(SELECT source FROM dyn_edge_rows UNION SELECT target FROM dyn_edge_rows)"
     static_ran = {
         r[0]: {"edges": r[1], "confirmed": r[2]}
         for r in c.execute(
-            f"""SELECT static_resolution, COUNT(*), SUM(dyn_count > 0) FROM edges
+            f"""SELECT static_resolution, COUNT(*), SUM(dyn_count > 0) FROM edge_rows
                 WHERE type = 'calls' AND static_resolution IS NOT NULL
                   AND source IN {executed}
                 GROUP BY static_resolution"""
         )
     }
     confirmed = scalar(
-        "SELECT COUNT(*) FROM edges WHERE type='calls' AND dyn_count > 0 "
+        "SELECT COUNT(*) FROM edge_rows WHERE type='calls' AND dyn_count > 0 "
         "AND static_resolution IS NOT NULL"
     )
     dynamic = scalar(
-        "SELECT COUNT(*) FROM edges WHERE type='calls' AND dyn_count > 0 "
+        "SELECT COUNT(*) FROM edge_rows WHERE type='calls' AND dyn_count > 0 "
         "AND static_resolution IS NULL"
     )
     callables = scalar(
-        "SELECT COUNT(*) FROM nodes WHERE type IN ('function','method') AND dynamic_only = 0"
+        "SELECT COUNT(*) FROM node_rows WHERE type IN ('function','method') AND dynamic_only = 0"
     )
     callables_run = scalar(
-        f"SELECT COUNT(*) FROM nodes WHERE type IN ('function','method') AND dynamic_only = 0 "
-        f"AND id IN {executed}"
+        f"SELECT COUNT(*) FROM node_rows WHERE type IN ('function','method') AND dynamic_only = 0 "
+        f"AND symbol IN {executed}"
     )
     return {
         "nodes": by_type,
-        "dynamic_only_nodes": scalar("SELECT COUNT(*) FROM nodes WHERE dynamic_only = 1"),
-        "edges": {r[0]: r[1] for r in c.execute("SELECT type, COUNT(*) FROM edges GROUP BY type")},
+        "dynamic_only_nodes": scalar("SELECT COUNT(*) FROM node_rows WHERE dynamic_only = 1"),
+        "edges": {
+            r[0]: r[1] for r in c.execute("SELECT type, COUNT(*) FROM edge_rows GROUP BY type")
+        },
         "calls": {
             "exact": scalar(
-                "SELECT COUNT(*) FROM edges WHERE type='calls' AND static_resolution='exact'"
+                "SELECT COUNT(*) FROM edge_rows WHERE type='calls' AND static_resolution='exact'"
             ),
             "heuristic": scalar(
-                "SELECT COUNT(*) FROM edges WHERE type='calls' AND static_resolution='heuristic'"
+                "SELECT COUNT(*) FROM edge_rows "
+                "WHERE type='calls' AND static_resolution='heuristic'"
             ),
             "trace_confirmed": confirmed,
             "dynamic": dynamic,
