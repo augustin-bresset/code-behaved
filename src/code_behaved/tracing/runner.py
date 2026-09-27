@@ -31,8 +31,10 @@ def run_pytest(
     python: str | None = None,
     args: tuple[str, ...] = (),
     log: Path | None = None,
+    layers: tuple[str, ...] = (),
 ) -> int:
-    """Run pytest under the tracer; its output goes to ``log`` when given."""
+    """Run pytest under the tracer (with the optional ``layers``); its output
+    goes to ``log`` when given."""
     repo = repo.resolve()
     state = repo / STATE_DIR
     runtime = state / "runtime"
@@ -52,6 +54,7 @@ def run_pytest(
     env["PYTHONPATH"] = os.pathsep.join(paths)
     env["CODE_BEHAVED_ROOT"] = str(repo)
     env["CODE_BEHAVED_OUT"] = str(out)
+    env["CODE_BEHAVED_LAYERS"] = ",".join(layers)
     # Bytecode of our own: a copied repository's __pycache__ holds code objects
     # compiled at the old path, which pytest's assertion rewriter reuses as is,
     # so the tests would look out of scope. This also keeps the repo clean.
