@@ -18,9 +18,10 @@ code-behaved-bench prepare bench/swebench-verified/tasks.jsonl --no-trace -j 3
 # 3. Localization from the issue text: no execution needed.
 code-behaved-bench run bench/swebench-verified/tasks.jsonl -o results.jsonl
 
-# 4. Execution (optional): trace each instance's tests in its official image.
-#    Needs Docker and the `swebench` extra: pip install 'code-behaved[swebench]'.
-code-behaved-bench swebench-trace bench/swebench-verified/tasks.jsonl -j 2 --remove-images
+# 4. Execution (optional): trace each instance's tests in its official image,
+#    with the trace layers. Needs Docker and the `swebench` extra:
+#    pip install 'code-behaved[swebench]'. The same command resumes a run.
+code-behaved-bench swebench-trace bench/swebench-verified/tasks.jsonl -l all -j 2 --remove-images
 code-behaved-bench run bench/swebench-verified/tasks.jsonl -o results.jsonl   # + issue+test regimes
 ```
 
@@ -29,7 +30,7 @@ code-behaved-bench run bench/swebench-verified/tasks.jsonl -o results.jsonl   # 
 2. runs it in the official image `swebench/sweb.eval.x86_64.<instance>` (about 1 GB each);
 3. mounts `tracing/legacy`, a self-contained `sys.setprofile` tracer written in Python 3.5 syntax. It is switched on for the test command only, not for the `pip install` or git steps. It recognizes tests by watching `test*` functions of test files start and return, so pytest, django's `runtests.py` and sympy's `bin/test` need no hook;
 4. matches the official statuses parsed from the log to the traced tests. The names can be pytest ids, django's `test (module.Class)`, or sympy's bare names;
-5. ingests everything with its outcome. The `FAIL_TO_PASS` tests that fail on the base code become the task's reproduction, which the failing-test regimes and `suspects` use.
+5. ingests everything with its outcome. The `FAIL_TO_PASS` tests that fail on the base code become the task's reproduction, which the failing-test regimes and `suspects` use. With the layers, the failing tests' tracebacks are kept too.
 
 Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to graph nodes by file and first line.
 
@@ -46,9 +47,10 @@ Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to
 
   - requests: one instance hangs on tests that need the network.
   - django-11099: the third FAIL_TO_PASS test already passes on the base code in this environment, as the official log shows.
+- **Trace layers (2026-09-27).** The 109 traced tasks were traced again with every layer (`-l all`): 100 are reproduced by a failing test, 90 of them with the failing test's traceback, and 15 crash inside project code (the `+stack` regimes).
 - **Known limits:**
-  - The legacy tracer records no tracebacks, so the `+stack` regimes are not available on SWE-bench yet.
   - Tests that need the network (some of requests) error out, and are excluded from the passing side.
+  - The traced tests are those of the files the test patch touches, since the official evaluation runs only those, and they all go into the index. So the behavioral graphs (observed calls, NPMI) of the issue-only regime come from tests the fix chose, the failing ones included, which run the gold code. Mined tasks trace the whole suite and keep the fix's tests out, in a copy of the index (`repro.db`). The effect on fusion looks small, since fusing structure alone gives the same recall@8ktok as fusing every graph. But the reach diagnostic of the behavioral graphs (observed ×78, NPMI top-5 ×91) is inflated. The failing-test regimes are not affected: there the failing test is known, and the other tests of its files make the passing side.
 
 ## Results: localization
 
@@ -83,7 +85,7 @@ Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to
   - At the file level our dense matches SweRank's CodeRankEmbed: file acc@1 0.51 here against 52.6% there.
   - At the function level it stays well below: acc@5 0.44 against 71.9%. Here acc@k needs every gold unit, classes included, and the tasks are the Verified ones rather than Lite.
 - **Graphs over dense (calibrated):** +0.02 to +0.03 recall@8ktok (significant), −0.01 MRR (not significant). Uncalibrated they cost 0.04 MRR (significant); squaring gains +0.03 to +0.05 MRR on every fused method.
-- **Behavior on the 109 traced tasks.** Fusion with behavior and learned weights reaches +0.06 recall@8ktok (13 wins / 1 loss). At this scale the behavioral neighbourhoods are the most precise: observed calls are gold ×78 more often than random, NPMI top-5 ×91, against ×17–27 for structure.
+- **Behavior on the 109 traced tasks.** Fusion with behavior and learned weights reaches +0.06 recall@8ktok (13 wins / 1 loss). At this scale the behavioral neighbourhoods are the most precise: observed calls are gold ×78 more often than random, NPMI top-5 ×91, against ×17–27 for structure. But the traced tests are the ones the fix's test patch touches, the failing ones included (see Known limits).
 
 **With the failing test (99 reproduced tasks).**
 
@@ -152,6 +154,47 @@ Paired against dense, Δ mean [95% CI] (wins / ties / losses):
   - Power 2 against power 1: MRR better in 15 (5 significant) and never significantly worse. recall@8ktok is even (11 better, 12 worse, 1 significant each way). So the calibration carries over, for precision.
   - SBFL over dense is significant on MRR in all 4 mined settings (+0.16 to +0.21) at either power.
   - Dense itself does not beat BM25 on commit-message queries. apairo MRR: 0.48 against 0.50 (title), 0.44 against 0.52 (masked). sqlglot MRR: 0.40 against 0.35 (title), 0.39 against 0.37 (masked). Its lead is on issue text, the kind of text it was trained on.
+
+## Results: SBFL on the trace layers
+
+Plain SBFL scores a function by whether the failing tests ran it. The trace layers split a function into finer elements, each with a spectrum of its own: its lines, its branch arcs, its calling contexts, the shapes it returns, and the exceptions it raises, catches or lets through. An element scores Ochiai, and a function scores its best element (`layer_spectra.py`), as statement-level SBFL is lifted to methods. Full report: `report-layers.md`, over the 109 traced tasks, 99 of them with a failing test.
+
+| method (issue + failing test) | acc@1 | acc@5 | MRR | recall@8ktok | file acc@1 |
+|---|---|---|---|---|---|
+| SBFL (functions) | 0.18 | 0.32 | 0.30 | 0.59 | 0.33 |
+| SBFL (lines) | 0.27 | 0.43 | 0.42 | 0.71 | 0.46 |
+| dense | 0.26 | 0.46 | 0.44 | 0.70 | 0.58 |
+| dense + SBFL (functions) | 0.38 | 0.47 | 0.54 | 0.84 | 0.62 |
+| dense + SBFL (lines) | **0.46** | 0.58 | 0.63 | 0.84 | 0.68 |
+| dense + SBFL (arcs) | **0.46** | **0.61** | **0.65** | 0.84 | **0.69** |
+
+Means over each method's tasks: 99, or 98 with lines and 97 with arcs. A layer is missing where the failing tests left nothing in it. Each layer paired against the function spectrum with the same text signal, on the tasks both have (Δ mean [95% CI]):
+
+| layer | with | acc@1 | MRR | recall@8ktok |
+|---|---|---|---|---|
+| lines | none | **+0.08** [+0.02, +0.14] | **+0.12** [+0.06, +0.18] | **+0.12** [+0.05, +0.20] |
+| lines | BM25 | **+0.08** [+0.02, +0.15] | **+0.07** [+0.02, +0.12] | +0.04 [−0.01, +0.10] |
+| lines | dense | **+0.07** [+0.02, +0.13] | **+0.08** [+0.03, +0.13] | −0.01 [−0.05, +0.04] |
+| arcs | none | **+0.09** [+0.01, +0.18] | **+0.13** [+0.05, +0.21] | +0.07 [−0.03, +0.16] |
+| arcs | dense | +0.07 [−0.01, +0.16] | **+0.10** [+0.02, +0.17] | −0.00 [−0.06, +0.05] |
+| calling contexts | none | **−0.08** [−0.15, −0.01] | **−0.11** [−0.17, −0.06] | −0.03 [−0.10, +0.05] |
+| calling contexts | dense | −0.01 [−0.08, +0.06] | +0.02 [−0.05, +0.08] | −0.04 [−0.11, +0.02] |
+| return shapes | dense | +0.00 [−0.06, +0.06] | −0.01 [−0.06, +0.05] | −0.04 [−0.10, +0.02] |
+| exceptions (78 tasks) | none | **+0.13** [+0.03, +0.24] | +0.11 [−0.00, +0.23] | −0.11 [−0.25, +0.03] |
+| exceptions (78 tasks) | dense | −0.08 [−0.18, +0.03] | −0.04 [−0.13, +0.06] | +0.01 [−0.07, +0.08] |
+| every layer, pooled | dense | +0.01 [−0.06, +0.08] | +0.05 [−0.00, +0.11] | +0.00 [−0.06, +0.07] |
+
+- **Lines and branch arcs make the failing execution sharper.** With the dense retriever, the tasks whose bug ranks first go from 38% to 46%, and MRR from 0.54 to 0.63. This is the classic result of fault localization, where statement-level spectra beat method-level ones, found again on the standard benchmark. Recall within a budget stays the same: the gain is at the top of the ranking.
+- **The other layers add nothing over the text.** Calling contexts, return shapes and exceptions do not help, and pooling every layer does worse than lines alone. A function scores its best element, and a calling context or a return shape is often seen by the failing test alone, so many functions tie at the top score.
+- **The report's table is biased.** It averages over the 77 tasks where every layer exists, and the exception layer exists only where the failing test meets an exception. The paired deltas above use the tasks each pair shares; the report now gives them too.
+- **Caveat.** 18 new methods were measured at once. Lines and arcs were the hypothesis set beforehand; the other layers are exploratory.
+
+**Check on the mined bugs.** `prepare -l` and `reproduce -l` trace the mined tasks' suites and fix tests with the layers. The fix's tests go into a copy of the index (`repro.db`), so the text-only regimes do not see them.
+- **apairo** (38 reproduced tasks, `bench/apairo/report-layers.md`):
+  - lines against functions, without text: MRR +0.11 [+0.01, +0.23];
+  - dense + lines against dense + functions, masked query: acc@1 +0.11 [+0.03, +0.21], MRR +0.12 [+0.05, +0.21]; title query: MRR +0.09 [+0.01, +0.18];
+  - arcs match lines on MRR, but lose recall@8ktok, by up to 0.06, significantly in three of the five pairs.
+- **sqlglot**: to come.
 
 ## Agent A/B on SWE-bench
 

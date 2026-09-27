@@ -134,8 +134,11 @@ Most of the missed third is protocol calls with no call syntax (`len(x)` → `__
 ```bash
 code-behaved-bench mine ~/dev/apairo/apairo -o bench/apairo/tasks.jsonl   # fix commits -> tasks
 code-behaved-bench prepare bench/apairo/tasks.jsonl                         # checkout, index, trace each parent
+code-behaved-bench reproduce bench/apairo/tasks.jsonl                       # the fix's tests on the parent
 code-behaved-bench run bench/apairo/tasks.jsonl -o results.jsonl           # rank, score, report
 ```
+
+`prepare` and `reproduce` take `-l` to record the trace layers, as `trace` does.
 
 **Tasks.** Every commit whose subject matches `^fix` becomes a task, seen from its parent commit. The parent's tree is extracted with `git archive`, so the mined repository isn't touched. The gold answer is every function, method or class body the diff touches there. Nested functions count as their enclosing function, and functions the fix creates don't count, since they don't exist yet. The tests the fix adds are recorded for later regimes but are never gold.
 
@@ -191,6 +194,11 @@ All of these are significant in all four settings. Behavior pays as the record o
 That is as good as the whole failing execution. sqlglot's bugs rarely crash (3/40): they produce wrong output, and there only the failing execution helps.
 
 **SWE-bench Verified ([details](bench/swebench-verified/README.md)).** The 500 instances import as tasks and are queried with their issue text. `swebench-trace` runs each instance's tests in its official Docker image, with a `sys.setprofile` tracer for their old interpreters (Python 3.5–3.11). This makes the failing-test regimes and `suspects` available on the standard benchmark of coding agents.
+
+**Finer spectra, from the trace layers.** A function can score by its most suspicious line or branch rather than by whether the failing test ran it. This is the largest gain measured since the failing execution itself.
+- On the 99 reproduced SWE-bench tasks, dense + the line spectrum ranks the bug first in 46% of tasks, against 38% with the function spectrum. MRR goes from 0.54 to 0.63; both gains are significant.
+- The mined apairo bugs confirm it: MRR +0.12 with the masked query.
+- Calling contexts, return shapes and exceptions add nothing over the text.
 
 ## Limitations (v0.1)
 
