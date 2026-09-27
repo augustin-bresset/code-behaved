@@ -14,6 +14,7 @@ from . import render as render_module
 from .graph import behavioral, build
 from .store import STATE_DIR, Store, StoreNotFound
 from .suspects import find_suspects
+from .tracing.layers import LAYERS
 from .tracing.runner import run_pytest
 
 _PATH = click.Path(file_okay=False, path_type=Path)
@@ -38,16 +39,26 @@ def index(repo: Path) -> None:
 @main.command(context_settings={"ignore_unknown_options": True})
 @click.option("-r", "--repo", type=_PATH, default=".", show_default=True)
 @click.option("--python", help="Interpreter to run pytest with [default: REPO/.venv/bin/python].")
+@click.option(
+    "-l",
+    "--layers",
+    default="",
+    help=f"Extra trace layers, comma-separated: {', '.join(LAYERS)}, or all.",
+)
 @click.argument("pytest_args", nargs=-1, type=click.UNPROCESSED)
-def trace(repo: Path, python: str | None, pytest_args: tuple[str, ...]) -> None:
+def trace(repo: Path, python: str | None, layers: str, pytest_args: tuple[str, ...]) -> None:
     """Index, run the test suite under the tracer, and ingest the trace.
 
     Extra arguments go to pytest: `code-behaved trace -- -x tests/unit`.
     """
+    chosen = LAYERS if layers == "all" else tuple(x for x in layers.split(",") if x)
+    unknown = set(chosen) - set(LAYERS)
+    if unknown:
+        raise click.BadParameter(f"unknown layers {sorted(unknown)}", param_hint="--layers")
     repo = repo.resolve()
     _echo_index(build.index(repo))
     out = repo / STATE_DIR / "trace.jsonl"
-    code = run_pytest(repo, out, python, pytest_args)
+    code = run_pytest(repo, out, python, pytest_args, layers=chosen)
     if not out.exists():
         raise click.ClickException(f"pytest exited with code {code} and wrote no trace")
     if code == 1:
@@ -189,8 +200,9 @@ def tests(store: Store, symbol: str):
 @main.command()
 @_query_command
 def stats(store: Store):
-    """Graph size, static vs runtime agreement, coverage."""
+    """Graph size, static vs runtime agreement, coverage, trace layers."""
     data = query.stats(store)
+    data["layers"] = query.layer_stats(store)
 
     def render() -> None:
         nodes = ", ".join(f"{n} {t}" for t, n in sorted(data["nodes"].items()))
@@ -223,8 +235,40 @@ def stats(store: Store):
             f"coverage   {_pct(cov['rate'])} of functions/methods ran "
             f"({cov['executed']}/{cov['callables']})"
         )
+        _render_layers(data["layers"])
 
     return data, render
+
+
+def _render_layers(layers: dict) -> None:
+    if "lines" in layers:
+        v = layers["lines"]
+        rate = v["lines_run"] / v["static_span"] if v["static_span"] else None
+        click.echo(
+            f"lines      {_pct(rate)} of the static line spans of the {v['functions']} functions "
+            f"run were executed; {v['rows']} rows, {v['bytes'] / 1024:.0f} KiB"
+        )
+    if "exceptions" in layers:
+        v = layers["exceptions"]
+        click.echo(f"exceptions {v['raised']} raised in project functions, {v['handled']} caught")
+    if "values" in layers:
+        v = layers["values"]
+        click.echo(
+            f"values     {v['shapes']} return shapes; {v['mixed']} of {v['functions']} "
+            "functions return more than one"
+        )
+    if "context" in layers:
+        v = layers["context"]
+        click.echo(
+            f"contexts   {v['contexts']} calling contexts over {v['functions']} functions "
+            f"(up to {v['most']} for one)"
+        )
+    if "order" in layers:
+        v = layers["order"]
+        click.echo(
+            f"order      {v['calls']} calls in sequence, {v['bytes'] / 1024:.0f} KiB; "
+            f"{v['truncated']} tests truncated"
+        )
 
 
 @main.command("suspects")
@@ -290,6 +334,8 @@ def _echo_ingest(report: build.IngestReport) -> None:
     click.echo(
         f"ingested {report.records} call records: {report.edges} edges over {report.traces} tests"
     )
+    if report.layers:
+        click.echo(f"  with layers: {', '.join(report.layers)}")
     for reason, n in report.skipped.most_common():
         click.echo(f"  skipped {n} frames: {reason}")
     if report.dynamic_only:

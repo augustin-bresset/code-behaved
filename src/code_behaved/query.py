@@ -9,6 +9,7 @@ from __future__ import annotations
 import heapq
 import sqlite3
 
+from .graph.layers import read_lines
 from .schema import Resolution, resolution_of
 from .store import Store
 
@@ -235,3 +236,62 @@ def stats(store: Store) -> dict:
             "rate": callables_run / callables if callables else None,
         },
     }
+
+
+def layer_stats(store: Store) -> dict:
+    """What each trace layer holds and weighs, set against the static graph:
+    lines run within the functions' static spans, contexts per function,
+    exceptions caught, functions returning several shapes."""
+    c = store.conn
+
+    def one(sql: str) -> tuple:
+        return tuple(c.execute(sql).fetchone())
+
+    out: dict = {}
+    rows, size = one(
+        "SELECT COUNT(*), SUM(LENGTH(lines) + COALESCE(LENGTH(arcs), 0)) FROM trace_lines"
+    )
+    if rows:
+        executed: dict[str, set[int]] = {}
+        for _, node, lines, _ in read_lines(store):
+            executed.setdefault(node, set()).update(lines)
+        spans = {
+            r[0]: r[2] - r[1] + 1
+            for r in c.execute(
+                "SELECT id, line_start, line_end FROM nodes WHERE line_end IS NOT NULL"
+            )
+        }
+        within = [n for n in executed if n in spans]
+        out["lines"] = {
+            "rows": rows,
+            "bytes": size,
+            "functions": len(executed),
+            "lines_run": sum(len(executed[n]) for n in within),
+            "static_span": sum(spans[n] for n in within),
+        }
+    rows, raised, handled = one(
+        "SELECT COUNT(*), COALESCE(SUM(raised), 0), COALESCE(SUM(handled), 0) FROM trace_exceptions"
+    )
+    if rows:
+        out["exceptions"] = {"rows": rows, "raised": raised, "handled": handled}
+    rows, shapes = one("SELECT COUNT(*), COUNT(DISTINCT shape) FROM trace_values")
+    if rows:
+        mixed = one(
+            "SELECT COUNT(*) FROM (SELECT symbol FROM trace_values GROUP BY symbol "
+            "HAVING COUNT(DISTINCT shape) > 1)"
+        )[0]
+        functions = one("SELECT COUNT(DISTINCT symbol) FROM trace_values")[0]
+        out["values"] = {"rows": rows, "shapes": shapes, "functions": functions, "mixed": mixed}
+    rows = one("SELECT COUNT(*) FROM trace_contexts")[0]
+    if rows:
+        contexts, functions, most = one(
+            "SELECT COUNT(*), COUNT(DISTINCT symbol), (SELECT MAX(n) FROM "
+            "(SELECT COUNT(*) AS n FROM contexts GROUP BY symbol)) FROM contexts"
+        )
+        out["context"] = {"rows": rows, "contexts": contexts, "functions": functions, "most": most}
+    rows, size, total, truncated = one(
+        "SELECT COUNT(*), SUM(LENGTH(runs)), SUM(total), SUM(truncated) FROM trace_order"
+    )
+    if rows:
+        out["order"] = {"rows": rows, "bytes": size, "calls": total, "truncated": truncated}
+    return out

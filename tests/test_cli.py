@@ -49,3 +49,16 @@ def test_trace_command(toyrepo: Path):
     result = run(*args)
     assert "ingested" in result.output and "over 9 tests" in result.output
     assert (toyrepo / ".code-behaved" / ".gitignore").read_text() == "*\n"
+
+
+def test_trace_with_layers_and_their_stats(toyrepo: Path):
+    args = ["trace", "-r", str(toyrepo), "--python", sys.executable, "-l", "lines,context"]
+    result = run(*args, "--", "-q", "-p", "no:cacheprovider")
+    assert "with layers: lines, context" in result.output
+    stats = run("stats", "-r", str(toyrepo)).output
+    assert "of the static line spans" in stats and "calling contexts" in stats
+    assert "return shapes" not in stats  # the values layer was not asked for
+    data = json.loads(run("stats", "-r", str(toyrepo), "--json").output)
+    assert set(data["layers"]) == {"lines", "context"}
+    bad = CliRunner().invoke(main, ["trace", "-r", str(toyrepo), "-l", "colours"])
+    assert bad.exit_code != 0 and "unknown layers" in bad.output
