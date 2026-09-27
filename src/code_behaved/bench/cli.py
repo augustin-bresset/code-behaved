@@ -28,6 +28,24 @@ _WORKDIR = click.option(
 _FILE = click.Path(dir_okay=False, path_type=Path)
 
 
+def _parse_layers(_ctx, param, value: str) -> tuple[str, ...]:
+    from ..tracing.layers import LAYERS
+
+    layers = LAYERS if value == "all" else tuple(x for x in value.split(",") if x)
+    if set(layers) - set(LAYERS):
+        raise click.BadParameter(f"known layers: {', '.join(LAYERS)}", param=param)
+    return layers
+
+
+_LAYERS = click.option(
+    "-l",
+    "--layers",
+    default="",
+    callback=_parse_layers,
+    help="Trace layers, comma-separated, or all (see `code-behaved trace`).",
+)
+
+
 @click.group()
 def main() -> None:
     """Localization benchmark mined from a repository's fix history."""
@@ -57,9 +75,16 @@ def mine_command(
 @click.option("--no-trace", is_flag=True, help="Index only (static methods).")
 @click.option("-j", "--jobs", default=1, show_default=True, help="Workspaces prepared at once.")
 @click.option("--keep-traces", is_flag=True, help="Keep raw trace files after ingestion.")
+@_LAYERS
 @_WORKDIR
 def prepare(
-    tasks: Path, python: str | None, no_trace: bool, jobs: int, keep_traces: bool, workdir: Path
+    tasks: Path,
+    python: str | None,
+    no_trace: bool,
+    jobs: int,
+    keep_traces: bool,
+    layers: tuple[str, ...],
+    workdir: Path,
 ) -> None:
     """Check out, index and trace the base commit of every task (cached)."""
     statuses = bench.prepare(
@@ -69,6 +94,7 @@ def prepare(
         trace=not no_trace,
         jobs=jobs,
         keep_traces=keep_traces,
+        layers=layers,
         echo=click.echo,
     )
     traced = sum(bool(s.get("traced")) for s in statuses)
@@ -79,10 +105,15 @@ def prepare(
 @click.argument("tasks", type=_FILE)
 @click.option("--python", help="Interpreter for the tests [default: REPO/.venv/bin/python].")
 @click.option("-j", "--jobs", default=1, show_default=True, help="Tasks reproduced at once.")
+@_LAYERS
 @_WORKDIR
-def reproduce_command(tasks: Path, python: str | None, jobs: int, workdir: Path) -> None:
+def reproduce_command(
+    tasks: Path, python: str | None, jobs: int, layers: tuple[str, ...], workdir: Path
+) -> None:
     """Run each fix's tests on the code before the fix, under the tracer (cached)."""
-    results = bench.reproduce(read_tasks(tasks), workdir, python=python, jobs=jobs, echo=click.echo)
+    results = bench.reproduce(
+        read_tasks(tasks), workdir, python=python, jobs=jobs, layers=layers, echo=click.echo
+    )
     failing = sum(any(t["outcome"] == "failed" for t in r["tests"].values()) for r in results)
     click.echo(f"{failing} of {len(results)} tasks reproduced by a failing test")
 
@@ -266,9 +297,7 @@ def swebench_command(
 @click.option(
     "--remove-images", is_flag=True, help="Delete each image it pulled, after use (disk)."
 )
-@click.option(
-    "-l", "--layers", default="", help="Trace layers, comma-separated (see `code-behaved trace`)."
-)
+@_LAYERS
 @click.option("--retrace", is_flag=True, help="Trace again the tasks already traced.")
 @_WORKDIR
 def swebench_trace_command(
@@ -278,16 +307,11 @@ def swebench_trace_command(
     jobs: int,
     timeout: int,
     remove_images: bool,
-    layers: str,
+    layers: tuple[str, ...],
     retrace: bool,
     workdir: Path,
 ) -> None:
     """Run each SWE-bench task's tests in its official image, traced."""
-    from ..tracing.layers import LAYERS
-
-    chosen_layers = LAYERS if layers == "all" else tuple(x for x in layers.split(",") if x)
-    if set(chosen_layers) - set(LAYERS):
-        raise click.BadParameter(f"known layers: {', '.join(LAYERS)}", param_hint="--layers")
     chosen = [t for t in read_tasks(tasks) if not instances or t.id in instances]
     chosen = chosen[:limit] if limit else chosen
     statuses = swebench.trace_all(
@@ -296,7 +320,7 @@ def swebench_trace_command(
         jobs=jobs,
         timeout=timeout,
         remove_images=remove_images,
-        layers=chosen_layers,
+        layers=layers,
         retrace=retrace,
         echo=click.echo,
     )

@@ -108,13 +108,16 @@ class FrameMapper:
         return nid
 
 
-def ingest(repo: Path, trace_path: Path, *, append: bool = False) -> IngestReport:
+def ingest(
+    repo: Path, trace_path: Path, *, append: bool = False, db: Path | None = None
+) -> IngestReport:
     """Map every traced frame onto a graph node and store the observations,
-    with the layer sidecars next to the trace."""
+    with the layer sidecars next to the trace (into the copy ``db`` of the
+    index, when given)."""
     from .layers import ingest_layers
 
     repo = repo.resolve()
-    store = Store.open(repo)
+    store = Store.open(repo, db=db)
     report = IngestReport()
     try:
         header, records = read_trace(trace_path)

@@ -193,7 +193,7 @@ def test_swebench_traced_script_and_test_names():
 
 
 def test_swebench_trace_cached_per_layers():
-    from code_behaved.bench.swebench import traced_with
+    from code_behaved.bench.run import traced_with
 
     assert not traced_with({}, ())
     assert not traced_with({"traced": False, "layers": ["lines"]}, ())

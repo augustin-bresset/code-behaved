@@ -43,6 +43,35 @@ def test_failing_test_regime(history: Path, tmp_path: Path):
     assert "Paired against sbfl" in text
 
 
+def test_failing_test_regime_with_layers(history: Path, tmp_path: Path):
+    """The fix's tests go, with their layers, into a copy of the index; the
+    index keeps only the suite, which the text-only regimes see."""
+    from code_behaved.store import STATE_DIR, Store
+
+    workdir = tmp_path / "work"
+    tasks, _ = mine(history, workdir)
+    [status] = bench.prepare(tasks, workdir, python=sys.executable, layers=("lines",), echo=quiet)
+    assert status["layers"] == ["lines"]
+    [result] = bench.reproduce(tasks, workdir, python=sys.executable, layers=("lines",), echo=quiet)
+    assert result["layers"] == ["lines"]
+    assert bench.reproduce(tasks, workdir, layers=("lines",), echo=quiet) == [result]  # cached
+    ws = workspace(workdir, "proj", tasks[0].base_commit)
+    fix_test = "tests/test_core.py::TestSpaces::test_total_spaces"
+    for db, has_it in ((None, False), (ws / STATE_DIR / failing.REPRO_DB, True)):
+        store = Store.open(ws, db=db)
+        try:
+            names = {r[0] for r in store.conn.execute("SELECT name FROM traces")}
+        finally:
+            store.close()
+        assert "tests/test_core.py::test_total" in names and (fix_test in names) is has_it
+
+    rows = bench.run(tasks, workdir)
+    [task] = [r for r in rows if r["kind"] == "task"]
+    assert "lines" in task["layers"]
+    found = {(r["regime"], r["method"]): r for r in rows if r["kind"] == "result"}
+    assert found["masked+test", "sbfl-lines"]["gold_ranks"]["pkg.core:parse"] == 1
+
+
 def test_a_fix_without_tests(history: Path, tmp_path: Path):
     workdir = tmp_path / "work"
     tasks, _ = mine(history, workdir)

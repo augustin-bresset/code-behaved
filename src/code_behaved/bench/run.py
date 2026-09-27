@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..graph import build
 from ..store import STATE_DIR, Store
+from ..tracing.layers import layer_path
 from ..tracing.records import outcomes_path
 from ..tracing.runner import default_python, run_pytest
 from . import failing
@@ -38,6 +39,11 @@ def read_status(ws: Path) -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
+def traced_with(status: dict, layers: tuple[str, ...]) -> bool:
+    """Whether a workspace's status says it was traced with at least these layers."""
+    return bool(status.get("traced")) and set(layers) <= set(status.get("layers", ()))
+
+
 def _by_workspace(tasks: Iterable[Task], workdir: Path) -> dict[Path, list[Task]]:
     groups: dict[Path, list[Task]] = defaultdict(list)
     for task in tasks:
@@ -49,7 +55,12 @@ def _by_workspace(tasks: Iterable[Task], workdir: Path) -> dict[Path, list[Task]
 
 
 def _prepare_workspace(
-    ws: Path, task: Task, python: str | None, trace: bool, keep_trace: bool
+    ws: Path,
+    task: Task,
+    python: str | None,
+    trace: bool,
+    keep_trace: bool,
+    layers: tuple[str, ...] = (),
 ) -> dict:
     started = time.monotonic()
     checkout(Path(task.repo_path), task.base_commit, ws)
@@ -58,8 +69,10 @@ def _prepare_workspace(
     if trace:
         out = ws / STATE_DIR / "trace.jsonl"
         interpreter = python or default_python(Path(task.repo_path))
-        code = run_pytest(ws, out, interpreter, QUIET, log=ws / STATE_DIR / "pytest.log")
+        log = ws / STATE_DIR / "pytest.log"
+        code = run_pytest(ws, out, interpreter, QUIET, log=log, layers=layers)
         status["pytest_exit"] = code
+        (ws / STATE_DIR / failing.REPRO_DB).unlink(missing_ok=True)  # a copy of the old index
         if out.exists():
             report = build.ingest(ws, out)
             status.update(
@@ -68,10 +81,11 @@ def _prepare_workspace(
                 edges=report.edges,
                 skipped=dict(report.skipped),
                 dynamic_only=len(report.dynamic_only),
+                layers=list(report.layers),
             )
             if not keep_trace:  # ingested; the raw file can weigh more than the index
-                out.unlink()
-                outcomes_path(out).unlink(missing_ok=True)
+                for path in (out, outcomes_path(out), *(layer_path(out, x) for x in layers)):
+                    path.unlink(missing_ok=True)
     status["seconds"] = round(time.monotonic() - started, 1)
     _status_path(ws).write_text(json.dumps(status, indent=2))
     return status
@@ -85,11 +99,12 @@ def prepare(
     trace: bool = True,
     jobs: int = 1,
     keep_traces: bool = False,
+    layers: tuple[str, ...] = (),
     echo: Callable[[str], None] = print,
 ) -> list[dict]:
-    """Index (and trace) each base commit once; cached across calls, and run
-    ``jobs`` workspaces at a time. SWE-bench tasks are traced in their own
-    images (``swebench-trace``), not here: they are only indexed."""
+    """Index (and trace, with ``layers``) each base commit once; cached across
+    calls, and run ``jobs`` workspaces at a time. SWE-bench tasks are traced
+    in their own images (``swebench-trace``), not here: they are only indexed."""
     if trace and any(t.test_patch for t in tasks):
         echo("SWE-bench tasks: indexing only here, trace them with `swebench-trace`")
         trace = False
@@ -98,7 +113,7 @@ def prepare(
     todo = []
     for ws, group in groups.items():
         status = read_status(ws)
-        if status and (status.get("traced") or not trace):
+        if status and (not trace or traced_with(status, layers)):
             statuses[ws] = status
         else:
             todo.append((ws, group[0]))
@@ -114,11 +129,11 @@ def prepare(
 
     if jobs <= 1:
         for ws, task in todo:
-            done(ws, _prepare_workspace(ws, task, python, trace, keep_traces))
+            done(ws, _prepare_workspace(ws, task, python, trace, keep_traces, layers))
     else:
         with ProcessPoolExecutor(max_workers=jobs) as pool:
             futures = {
-                pool.submit(_prepare_workspace, ws, task, python, trace, keep_traces): ws
+                pool.submit(_prepare_workspace, ws, task, python, trace, keep_traces, layers): ws
                 for ws, task in todo
             }
             for future in as_completed(futures):
@@ -199,9 +214,15 @@ def run(
                 repro = read_repro(ws)
                 if repro is not None and status.get("traced"):
                     spectra = FailingTests(repro, store, retriever.corpus)
-                    spectra.layers = LayerSpectra(
-                        store, retriever.corpus, failing.failing_names(repro)
-                    )
+                    copy = ws / STATE_DIR / failing.REPRO_DB  # the fix's tests, with layers
+                    layered = Store.open(ws, db=copy) if copy.exists() else store
+                    try:
+                        spectra.layers = LayerSpectra(
+                            layered, retriever.corpus, failing.failing_names(repro)
+                        )
+                    finally:
+                        if layered is not store:
+                            layered.close()
                     task_row["reproduced"] = bool(spectra)
                     task_row["layers"] = list(spectra.layers.available())
                     if spectra:
@@ -325,9 +346,11 @@ def reproduce(
     *,
     python: str | None = None,
     jobs: int = 1,
+    layers: tuple[str, ...] = (),
     echo: Callable[[str], None] = print,
 ) -> list[dict]:
-    """Run each fix's tests on its (prepared) base commit, ``jobs`` at a time."""
+    """Run each fix's tests on its (prepared) base commit, ``jobs`` at a time,
+    tracing ``layers`` too."""
     todo = []
     for task in tasks:
         ws = workspace(workdir, task.repo, task.base_commit)
@@ -344,11 +367,11 @@ def reproduce(
 
     if jobs <= 1:
         for task, ws, interpreter in todo:
-            done(task, failing.reproduce(task, ws, interpreter))
+            done(task, failing.reproduce(task, ws, interpreter, layers))
     else:
         with ProcessPoolExecutor(max_workers=jobs) as pool:
             futures = {
-                pool.submit(failing.reproduce, task, ws, interpreter): task
+                pool.submit(failing.reproduce, task, ws, interpreter, layers): task
                 for task, ws, interpreter in todo
             }
             for future in as_completed(futures):

@@ -15,13 +15,16 @@ from __future__ import annotations
 
 import json
 import math
+import sqlite3
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from ..graph import build
 from ..graph.behavioral import TraceIndex
 from ..graph.build import FrameMapper
-from ..store import STATE_DIR, Store
+from ..store import _LAYER_TABLES, DB_NAME, STATE_DIR, Store
+from ..tracing.layers import LAYERS, layer_path
 from ..tracing.records import FramePoint, failures_path, outcomes_path, read_trace
 from ..tracing.runner import run_pytest
 from .corpus import Corpus
@@ -32,6 +35,10 @@ from .tasks import Task
 from .text import tokenize
 
 REPRO = "repro.json"
+# The index plus the fix's tests, when they were traced with layers: the layer
+# spectra read both sides there, while the index keeps only the suite (the
+# text-only regimes must not see the fix's tests).
+REPRO_DB = "repro.db"
 # With only the traceback of a crash, as a bug report would give it.
 STACK_METHODS = (
     "bm25",
@@ -63,21 +70,23 @@ def read_repro(ws: Path) -> dict | None:
     return json.loads(path.read_text()) if path.exists() else None
 
 
-def reproduce(task: Task, ws: Path, python: str) -> dict:
-    """Run the fix's tests on the base code under the tracer (cached)."""
+def reproduce(task: Task, ws: Path, python: str, layers: tuple[str, ...] = ()) -> dict:
+    """Run the fix's tests on the base code under the tracer (cached, unless
+    the cached run lacks some of the ``layers``)."""
     cached = read_repro(ws)
-    if cached is not None:
-        return cached
+    if cached is not None and set(layers) <= set(cached.get("layers", ())):
+        if not layers or (ws / STATE_DIR / REPRO_DB).exists():
+            return cached
     result: dict = {"exit": None, "tests": {}}
     if not task.fix_tests:
         result["reason"] = "the fix adds no test"
     else:
-        result.update(_run_fix_tests(task, ws, python))
+        result.update(_run_fix_tests(task, ws, python, layers))
     (ws / STATE_DIR / REPRO).write_text(json.dumps(result))
     return result
 
 
-def _run_fix_tests(task: Task, ws: Path, python: str) -> dict:
+def _run_fix_tests(task: Task, ws: Path, python: str, layers: tuple[str, ...]) -> dict:
     repo = Path(task.repo_path)
     overlay = [
         c.new_path
@@ -99,18 +108,21 @@ def _run_fix_tests(task: Task, ws: Path, python: str) -> dict:
                 ).stdout
             )
         args = (*task.fix_tests, "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors")
-        code = run_pytest(ws, out, python, args, log=ws / STATE_DIR / "repro.log")
-        tests: dict[str, dict] = {}
+        (ws / STATE_DIR / REPRO_DB).unlink(missing_ok=True)
+        code = run_pytest(ws, out, python, args, log=ws / STATE_DIR / "repro.log", layers=layers)
+        result: dict = {"exit": code, "tests": {}}
         if out.exists():
             outcomes = json.loads(outcomes_path(out).read_text())
             nodes, stacks = _nodes_per_test(ws, out)
             for nodeid in outcomes.keys() | nodes.keys():
-                tests[nodeid] = {
+                result["tests"][nodeid] = {
                     "outcome": outcomes.get(nodeid, "unknown"),
                     "nodes": sorted(nodes.get(nodeid, ())),
                     "stack": stacks.get(nodeid, []),
                 }
-        return {"exit": code, "tests": tests}
+            if layers:
+                result["layers"] = list(_ingest_into_copy(ws, out, set(outcomes)))
+        return result
     finally:
         for path, data in backups.items():
             if data is None:
@@ -119,6 +131,29 @@ def _run_fix_tests(task: Task, ws: Path, python: str) -> dict:
                 (ws / path).write_bytes(data)
         for path in (out, outcomes_path(out), failures_path(out)):
             path.unlink(missing_ok=True)
+        for layer in LAYERS:
+            layer_path(out, layer).unlink(missing_ok=True)
+
+
+def _ingest_into_copy(ws: Path, trace: Path, tests: set[str]) -> tuple[str, ...]:
+    """Ingest the fix's tests, layers included, into a copy of the index
+    (``REPRO_DB``). Returns the layers stored."""
+    db = ws / STATE_DIR / REPRO_DB
+    src, conn = sqlite3.connect(ws / STATE_DIR / DB_NAME), sqlite3.connect(db)
+    # A test the fix changed ran in the suite already: its two runs must not add up.
+    per_test = ("trace_edge_rows", *(t for t in _LAYER_TABLES if t.startswith("trace_")))
+    try:
+        src.backup(conn)
+        with conn:
+            marks = ",".join("?" * len(tests))
+            ids = f"SELECT id FROM traces WHERE name IN ({marks})"
+            for table in per_test:
+                conn.execute(f"DELETE FROM {table} WHERE trace_id IN ({ids})", sorted(tests))
+            conn.execute(f"DELETE FROM traces WHERE id IN ({ids})", sorted(tests))
+    finally:
+        src.close()
+        conn.close()
+    return build.ingest(ws, trace, append=True, db=db).layers
 
 
 def _nodes_per_test(ws: Path, trace: Path) -> tuple[dict[str, set[str]], dict[str, list[str]]]:

@@ -180,9 +180,10 @@ class Store:
         self._strings: dict[str, int] | None = None
 
     @classmethod
-    def open(cls, repo: Path, *, create: bool = False) -> Store:
+    def open(cls, repo: Path, *, create: bool = False, db: Path | None = None) -> Store:
+        """The index of ``repo``, or the copy of it at ``db``."""
         repo = repo.resolve()
-        path = repo / STATE_DIR / DB_NAME
+        path = db or repo / STATE_DIR / DB_NAME
         if not path.exists():
             if not create:
                 raise StoreNotFound(f"no index at {path} (run `code-behaved index` first)")
