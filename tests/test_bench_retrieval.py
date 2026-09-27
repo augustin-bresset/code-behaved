@@ -172,6 +172,11 @@ def test_dense_retrieval_is_cached_and_plugs_into_every_method(traced_repo: Path
     retriever = Retriever(traced_repo, store, dense=(encoder, cache))
     for method in Retriever.DENSE_METHODS:
         assert len(retriever.ranking(method, "dispatch a handler")) == len(retriever.corpus)
+    sharp = Retriever(traced_repo, store, dense=(encoder, cache), dense_power=2.0)
+    query = "dispatch a handler"
+    plain = retriever.text_scores("dense", query)
+    assert sharp.ranking("dense", query) == retriever.ranking("dense", query)
+    assert sharp.text_scores("dense", query) == pytest.approx({u: s**2 for u, s in plain.items()})
     store.close()
 
 

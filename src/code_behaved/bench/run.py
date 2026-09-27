@@ -148,6 +148,7 @@ def run(
     methods: Iterable[str] = METHODS,
     regimes: Iterable[str] | None = None,
     dense: tuple | None = None,
+    dense_power: float = 1.0,
 ) -> list[dict]:
     """One ``task`` row per task, one ``result`` row per (task, regime, method)."""
     methods = list(methods)
@@ -165,7 +166,7 @@ def run(
             raise FileNotFoundError(f"{ws} is not prepared (run `code-behaved-bench prepare`)")
         store = Store.open(ws)
         try:
-            retriever = Retriever(ws, store, dense=dense)
+            retriever = Retriever(ws, store, dense=dense, dense_power=dense_power)
             repo = Path(group[0].repo_path)
             if is_git_repository(repo):
                 if group[0].repo not in histories:

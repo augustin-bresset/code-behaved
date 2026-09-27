@@ -239,11 +239,16 @@ class Retriever:
         store: Store,
         cochange: dict[str, dict[str, float]] | None = None,
         dense: tuple[Encoder, EmbeddingCache] | None = None,
+        dense_power: float = 1.0,
     ) -> None:
         self.corpus = Corpus(root, store)
         self.bm25 = BM25(self.corpus.tokens)
         self.graph = UnitGraph(store, self.corpus, cochange)
         self._dense_setup = dense
+        # Normalised cosines decay down a ranking more slowly than BM25's
+        # scores, so votes and spectra reorder the top more easily. A power
+        # leaves the dense ranking as it is and sharpens that decay.
+        self.dense_power = dense_power
         self._dense: DenseIndex | None = None
         self._dense_scores: dict[str, dict[str, float]] = {}
 
@@ -256,7 +261,8 @@ class Retriever:
         if self._dense is None:
             self._dense = DenseIndex(self.corpus, *self._dense_setup)
         if query not in self._dense_scores:
-            self._dense_scores[query] = self._dense.scores(query)
+            scores = self._dense.scores(query)
+            self._dense_scores[query] = {u: s**self.dense_power for u, s in scores.items()}
         return self._dense_scores[query]
 
     def use_history(self, history: dict[str, list[str]], past: set[str]) -> None:

@@ -106,9 +106,21 @@ def reproduce_command(tasks: Path, python: str | None, jobs: int, workdir: Path)
     type=click.Choice(ALL_REGIMES),
     help="Query forms [default: issue for SWE-bench tasks, title/masked/message otherwise].",
 )
+@click.option(
+    "--dense-power",
+    default=1.0,
+    show_default=True,
+    help="Exponent on dense scores before they are fused: the dense ranking is unchanged, "
+    "its scores decay faster (2 gives about BM25's decay on SWE-bench).",
+)
 @_WORKDIR
 def run_command(
-    tasks: Path, output: Path, methods: tuple[str, ...], regimes: tuple[str, ...], workdir: Path
+    tasks: Path,
+    output: Path,
+    methods: tuple[str, ...],
+    regimes: tuple[str, ...],
+    dense_power: float,
+    workdir: Path,
 ) -> None:
     """Rank every unit for every task with every method; write metrics."""
     rows = bench.run(
@@ -116,6 +128,7 @@ def run_command(
         workdir,
         methods=methods or bench.METHODS,
         regimes=regimes or None,
+        dense_power=dense_power,
     )
     bench.write_rows(output, rows)
     click.echo(bench.report(rows))
