@@ -4,7 +4,8 @@ Load with ``-p code_behaved.tracing.pytest_plugin``; it stays inert unless
 ``CODE_BEHAVED_ROOT`` is set. ``CODE_BEHAVED_OUT`` names the trace file
 (default ``<root>/.code-behaved/trace.jsonl``). Test outcomes go next to it,
 in ``<trace>.outcomes.json`` (a separate file keeps the trace in the cgr format).
-``CODE_BEHAVED_LAYERS`` (comma-separated, see ``layers.py``) adds layers.
+``CODE_BEHAVED_LAYERS`` (comma-separated, see ``layers.py``) adds layers;
+``CODE_BEHAVED_CONTEXT_DEPTH`` sets the functions per calling context.
 
 STDLIB ONLY (besides pytest itself).
 """
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from .layers import CONTEXT_DEPTH
 from .monitor import Collector
 from .records import failures_path, outcomes_path
 
@@ -31,7 +33,8 @@ def pytest_configure(config: pytest.Config) -> None:
     if not root or _collector is not None:
         return
     layers = tuple(x for x in os.environ.get("CODE_BEHAVED_LAYERS", "").split(",") if x)
-    _collector = Collector(Path(root), layers)
+    depth = int(os.environ.get("CODE_BEHAVED_CONTEXT_DEPTH") or CONTEXT_DEPTH)
+    _collector = Collector(Path(root), layers, depth)
     _collector.start()
 
 

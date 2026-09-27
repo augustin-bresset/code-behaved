@@ -120,6 +120,38 @@ def test_calling_contexts(traced: Path):
     assert counts["t2"][("outer", "parse")] == 1  # the fallback path, only in t2
 
 
+def test_contexts_keep_the_last_callers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Call strings are k-limited: a function's context is itself and its
+    last k - 1 callers, whatever the test above them, so contexts recur
+    across tests."""
+    (tmp_path / "chain_mod.py").write_text(
+        "def a():\n    return b()\n\n\ndef b():\n    return c()\n\n\n"
+        "def c():\n    return d()\n\n\ndef d():\n    return 1\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = importlib.import_module("chain_mod")
+    collector = Collector(tmp_path, ("context",), context_depth=2)
+    with collector:
+        collector.set_workload("t")
+        module.a()
+        collector.set_workload("u")
+        module.c()
+        collector.set_workload(None)
+    out = tmp_path / "trace.jsonl"
+    collector.write(out)
+    del sys.modules["chain_mod"]
+    data = read_layer(out, "context")
+    names = [q for _, q, _ in data["codes"]]
+
+    def path(ctx: int) -> tuple[str, ...]:
+        parent, code = data["contexts"][ctx]
+        return (*path(parent), names[code]) if parent else (names[code],)
+
+    per_test = {t: {path(int(c)) for c in per} for t, per in data["counts"].items()}
+    assert per_test["t"] == {("a",), ("a", "b"), ("b", "c"), ("c", "d")}
+    assert ("c", "d") in per_test["u"]  # the same context, reached from another test
+
+
 def test_call_order(traced: Path):
     data = read_layer(traced, "order")
     names = [q for _, q, _ in data["codes"]]

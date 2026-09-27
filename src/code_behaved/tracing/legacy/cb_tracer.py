@@ -12,7 +12,8 @@ Environment: CB_TRACE_ROOT (the repository), CB_TRACE_OUT (a directory; one
 trace per process, in the cgr JSONL v1 format, workloads named
 ``path::Class::test`` or ``path::test``), CB_TRACE_LAYERS (optional,
 comma-separated: lines, exceptions, values, context, order; one sidecar each,
-``trace-<pid>.<layer>.json``, as the sys.monitoring collector writes them).
+``trace-<pid>.<layer>.json``, as the sys.monitoring collector writes them) and
+CB_TRACE_CONTEXT_DEPTH (functions per calling context, 3 by default).
 Calls alone need only sys.setprofile; lines, exceptions and values need
 sys.settrace, which also records the traceback of each failing test
 (``trace-<pid>.failures.json``). Written for Python 3.5 syntax.
@@ -27,7 +28,7 @@ import threading
 _EXCLUDED = {"site-packages", "dist-packages", "node_modules", "__pycache__", "build", "dist"}
 LAYERS = ("lines", "exceptions", "values", "context", "order")
 _TRACED = {"lines", "exceptions", "values"}  # layers that need sys.settrace
-ROOT, DEEP, MAX_DEPTH, ORDER_LIMIT = 0, -1, 48, 10000
+ROOT, CONTEXT_DEPTH, ORDER_LIMIT = 0, 3, 10000
 RAISED, HANDLED, UNWOUND = 0, 1, 2
 _SIZED = (str, bytes, bytearray, list, tuple, dict, set, frozenset)
 
@@ -78,9 +79,10 @@ class _Tracer(object):
         self.values = {}  # test -> {code: {shape: count}}
         self.pending = {}  # id(frame) -> (exception type, stack) until handled or unwound
         self.failures = {}  # test -> stack of the exception that ended it
+        self.context_depth = int(os.environ.get("CB_TRACE_CONTEXT_DEPTH") or CONTEXT_DEPTH)
+        self.paths = [()]
         self.contexts = [(ROOT, -1)]
-        self.depth = [0]
-        self.context_ids = {}
+        self.context_ids = {(): ROOT}
         self.frame_context = {}  # id(frame) -> (code, context)
         self.context_counts = {}  # test -> {context: count}
         self.runs = {}  # test -> [[code, times in a row], ...]
@@ -214,31 +216,32 @@ class _Tracer(object):
         counts.setdefault(name, [0, 0, 0])[how] += 1
 
     def enter_context(self, frame, code, caller):
+        """Same call strings as code_behaved.tracing.layers.Context."""
         ci = self.index(code)
-        parent = ROOT
+        parent = ()
         if caller is not None:
             entry = self.frame_context.get(id(caller))
             if entry is not None and entry[0] is caller.f_code:
-                parent = entry[1]
+                parent = self.paths[entry[1]]
             else:
-                parent = self.intern(ROOT, self.index(caller.f_code))
-        if parent > ROOT and self.contexts[parent][1] == ci:
-            ctx = parent
-        elif parent > ROOT and self.depth[parent] >= MAX_DEPTH:
-            ctx = self.intern(DEEP, ci)
+                parent = (self.index(caller.f_code),)
+        if parent and parent[-1] == ci:
+            path = parent
         else:
-            ctx = self.intern(parent, ci)
+            path = (parent + (ci,))[-self.context_depth :]
+        ctx = self.intern(path)
         self.frame_context[id(frame)] = (code, ctx)
         if self.test is not None:
             counts = self.context_counts.setdefault(self.test, {})
             counts[ctx] = counts.get(ctx, 0) + 1
 
-    def intern(self, parent, ci):
-        ctx = self.context_ids.get((parent, ci))
+    def intern(self, path):
+        ctx = self.context_ids.get(path)
         if ctx is None:
-            ctx = self.context_ids[(parent, ci)] = len(self.contexts)
-            self.contexts.append((parent, ci))
-            self.depth.append(1 if parent <= ROOT else self.depth[parent] + 1)
+            parent = self.intern(path[:-1])
+            ctx = self.context_ids[path] = len(self.paths)
+            self.paths.append(path)
+            self.contexts.append((parent, path[-1]))
         return ctx
 
     def add_run(self, ci):

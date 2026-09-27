@@ -28,6 +28,7 @@ from types import CodeType
 
 from ..parser.modules import is_excluded_dir
 from .layers import (
+    CONTEXT_DEPTH,
     HANDLED,
     LAYERS,
     RAISED,
@@ -49,7 +50,12 @@ _TOOL_NAME = "code-behaved"
 
 
 class Collector:
-    def __init__(self, repo_root: Path, layers: tuple[str, ...] | frozenset[str] = ()) -> None:
+    def __init__(
+        self,
+        repo_root: Path,
+        layers: tuple[str, ...] | frozenset[str] = (),
+        context_depth: int = CONTEXT_DEPTH,
+    ) -> None:
         unknown = set(layers) - set(LAYERS)
         if unknown:
             raise ValueError(f"unknown trace layers {sorted(unknown)} (known: {LAYERS})")
@@ -66,7 +72,7 @@ class Collector:
         self._lines = Lines() if "lines" in layers else None
         self._exceptions = Exceptions() if "exceptions" in layers else None
         self._values = Values() if "values" in layers else None
-        self._context = Context() if "context" in layers else None
+        self._context = Context(context_depth) if "context" in layers else None
         self._order = Order() if "order" in layers else None
         self._local = 0  # local events for in-project code, set in start()
         self._callbacks: tuple[int, ...] = ()

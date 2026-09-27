@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..store import Store
-from ..tracing.layers import DEEP, LAYERS, ROOT, read_layer
+from ..tracing.layers import LAYERS, ROOT, read_layer
 from ..tracing.records import FramePoint
 
 if TYPE_CHECKING:
@@ -187,7 +187,7 @@ def _context_rows(data, nodes, trace_ids, symbols, starts, conn) -> int:
     """The sidecar's tree, re-interned in the store's: a context's parent is
     always interned before it. Contexts through unmapped frames are dropped."""
     known = {(r[1], r[2]): r[0] for r in conn.execute("SELECT id, parent, symbol FROM contexts")}
-    local: dict[int, int | None] = {ROOT: ROOT, DEEP: DEEP}
+    local: dict[int, int | None] = {ROOT: ROOT}
     for i, (parent, code) in enumerate(data["contexts"]):
         if i == ROOT:
             continue
@@ -247,7 +247,7 @@ def read_lines(store: Store) -> Iterator[tuple[str, str, list[int], list[tuple[i
 
 
 def read_contexts(store: Store) -> dict[int, tuple[str, ...]]:
-    """Context id -> the path of nodes from its root (DEEP paths start with '...')."""
+    """Context id -> its call string, callers first."""
     rows = {
         r[0]: (r[1], r[2])
         for r in store.conn.execute(
@@ -259,7 +259,7 @@ def read_contexts(store: Store) -> dict[int, tuple[str, ...]]:
     def path(ctx: int) -> tuple[str, ...]:
         if ctx not in paths:
             parent, node = rows[ctx]
-            head = () if parent == ROOT else ("...",) if parent == DEEP else path(parent)
+            head = () if parent == ROOT else path(parent)
             paths[ctx] = (*head, node)
         return paths[ctx]
 

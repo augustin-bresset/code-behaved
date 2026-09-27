@@ -8,7 +8,7 @@ the trace itself stays in the cgr format:
 lines       the lines and the branch arcs each test executes, per function
 exceptions  exceptions raised, handled, or propagated out of each function
 values      the shape of what functions return (type, None, sign, emptiness)
-context     calling contexts: the path of project functions from the root
+context     calling contexts: the last project functions on the call path
 order       the order in which a test starts project functions
 
 A sidecar names functions once, in a ``codes`` table of
@@ -26,9 +26,8 @@ from pathlib import Path
 from types import CodeType
 
 LAYERS = ("lines", "exceptions", "values", "context", "order")
-ROOT = 0  # parent of the contexts that start at an unknown or outer frame
-DEEP = -1  # parent of the contexts cut off at MAX_DEPTH
-MAX_DEPTH = 48
+ROOT = 0  # the empty context: parent of the one-function contexts
+CONTEXT_DEPTH = 3  # functions per calling context (the callee and its callers)
 ORDER_LIMIT = 10_000  # events kept per test; the total is always counted
 RAISED, HANDLED, UNWOUND = 0, 1, 2
 
@@ -162,42 +161,45 @@ class Values:
 
 
 class Context:
-    """A calling context tree. A context is (parent context, function); it is
-    interned, so a test's calls reduce to counts per context. Direct recursion
-    stays in the same context and paths deeper than MAX_DEPTH restart under
-    DEEP, which keeps the tree finite. The live frames' contexts are kept by
-    frame id (with their code, as ids are reused once a frame is gone)."""
+    """Calling contexts as call strings of the last ``depth`` project
+    functions (k-limited, as in k-CFA): unlike paths from the test, they recur
+    across tests, so a failing test's contexts can be set against the passing
+    ones', and their number stays bounded (a full path tree of one sympy
+    instance had 416k contexts). Direct recursion stays in its context.
 
-    def __init__(self) -> None:
-        self.contexts: list[tuple[int, int]] = [(ROOT, -1)]  # 0 is the root itself
-        self.depth: list[int] = [0]
-        self.ids: dict[tuple[int, int], int] = {}
+    Contexts are interned and dumped as a trie of (parent, function), the
+    parent being the context minus its last function. The live frames'
+    contexts are kept by frame id (with their code, as ids are reused once a
+    frame is gone)."""
+
+    def __init__(self, depth: int = CONTEXT_DEPTH) -> None:
+        self.limit = depth
+        self.paths: list[tuple[int, ...]] = [()]
+        self.contexts: list[tuple[int, int]] = [(ROOT, -1)]  # 0 is the empty context
+        self.ids: dict[tuple[int, ...], int] = {(): ROOT}
         self.frames: dict[int, tuple[CodeType, int]] = {}
         self.counts: dict[int, dict[int, int]] = {}
 
-    def intern(self, parent: int, code: int) -> int:
-        ctx = self.ids.get((parent, code))
+    def intern(self, path: tuple[int, ...]) -> int:
+        ctx = self.ids.get(path)
         if ctx is None:
-            ctx = self.ids[parent, code] = len(self.contexts)
-            self.contexts.append((parent, code))
-            self.depth.append(1 if parent <= ROOT else self.depth[parent] + 1)
+            parent = self.intern(path[:-1])
+            ctx = self.ids[path] = len(self.paths)
+            self.paths.append(path)
+            self.contexts.append((parent, path[-1]))
         return ctx
 
     def start(self, w: int, frame, code: CodeType, caller, table: CodeTable) -> None:
         ci = table(code)
-        parent = ROOT
+        parent: tuple[int, ...] = ()
         if caller is not None:
             entry = self.frames.get(id(caller))
             if entry is not None and entry[0] is caller.f_code:
-                parent = entry[1]
+                parent = self.paths[entry[1]]
             else:  # started before tracing, or a module body
-                parent = self.intern(ROOT, table(caller.f_code))
-        if parent > ROOT and self.contexts[parent][1] == ci:
-            ctx = parent
-        elif parent > ROOT and self.depth[parent] >= MAX_DEPTH:
-            ctx = self.intern(DEEP, ci)
-        else:
-            ctx = self.intern(parent, ci)
+                parent = (table(caller.f_code),)
+        path = parent if parent and parent[-1] == ci else (*parent, ci)[-self.limit :]
+        ctx = self.intern(path)
         self.frames[id(frame)] = (code, ctx)
         if w >= 0:
             counts = self.counts.setdefault(w, {})
