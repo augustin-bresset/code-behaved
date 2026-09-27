@@ -63,6 +63,11 @@ Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to
 | BM25 + static calls | 0.15 | 0.33 | 0.43 | 0.35 | 0.54 | 0.37 | 0.68 |
 | BM25 + fusion (structure) | 0.17 | 0.38 | 0.49 | 0.38 | 0.61 | 0.41 | 0.71 |
 | BM25 + fusion (+ git history) | 0.17 | 0.39 | 0.49 | 0.38 | 0.60 | 0.41 | 0.70 |
+| dense (CodeRankEmbed) | **0.22** | **0.44** | 0.51 | **0.44** | 0.73 | 0.51 | 0.77 |
+| dense + fusion (structure)* | 0.21 | 0.42 | 0.52 | 0.43 | 0.75 | **0.52** | **0.79** |
+| dense + fusion (+ git history)* | 0.21 | 0.42 | **0.52** | 0.43 | **0.76** | **0.52** | **0.79** |
+
+\* dense scores squared before fusion (`--dense-power 2`, see below). Full report: `report-dense2.md`.
 
 - **Reference points.** Our BM25 matches the published one. SweRank (ICLR 2026) reports, on SWE-bench Lite (274 tasks with changed functions):
 
@@ -74,6 +79,10 @@ Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to
 
   Dense retrievers are far ahead of any lexical baseline.
 - **Graphs over BM25.** A single graph hurts (static calls: −0.04 MRR, significant). Fusing structure gains +0.03 recall@8ktok (significant, 47 wins / 18 losses) but not MRR.
+- **Dense over BM25:** +0.04 MRR, +0.16 recall@8ktok and +0.11 file acc@1, all significant.
+  - At the file level our dense matches SweRank's CodeRankEmbed: file acc@1 0.51 here against 52.6% there.
+  - At the function level it stays well below: acc@5 0.44 against 71.9%. Here acc@k needs every gold unit, classes included, and the tasks are the Verified ones rather than Lite.
+- **Graphs over dense (calibrated):** +0.02 to +0.03 recall@8ktok (significant), −0.01 MRR (not significant). Uncalibrated they cost 0.04 MRR (significant); squaring gains +0.03 to +0.05 MRR on every fused method.
 - **Behavior on the 109 traced tasks.** Fusion with behavior and learned weights reaches +0.06 recall@8ktok (13 wins / 1 loss). At this scale the behavioral neighbourhoods are the most precise: observed calls are gold ×78 more often than random, NPMI top-5 ×91, against ×17–27 for structure.
 
 **With the failing test (99 reproduced tasks).**
@@ -82,10 +91,15 @@ Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to
 |---|---|---|---|---|---|
 | BM25 (issue) | 0.19 | 0.40 | 0.36 | 0.58 | 0.43 |
 | SBFL (Ochiai) | 0.18 | 0.32 | 0.30 | 0.59 | 0.33 |
-| BM25 + SBFL | **0.30** | **0.53** | **0.53** | 0.73 | **0.59** |
-| BM25 + SBFL + graphs | 0.30 | 0.51 | 0.51 | **0.78** | 0.59 |
+| BM25 + SBFL | 0.30 | **0.53** | 0.53 | 0.73 | 0.59 |
+| BM25 + SBFL + graphs | 0.30 | 0.51 | 0.51 | 0.78 | 0.59 |
+| dense (issue) | 0.26 | 0.46 | 0.44 | 0.70 | 0.58 |
+| dense + SBFL* | **0.38** | 0.48 | **0.55** | 0.84 | **0.62** |
+| dense + SBFL + graphs* | 0.34 | 0.51 | 0.52 | **0.85** | 0.60 |
 
-Paired against SBFL: BM25 + SBFL gains +0.23 MRR (66 wins / 17 losses), and with graphs +0.19 recall@8ktok (27 / 3). The failing execution remains the largest gain on the standard benchmark too.
+Paired against SBFL: BM25 + SBFL gains +0.23 MRR (66 wins / 17 losses), and with graphs +0.19 recall@8ktok (27 / 3). The failing execution remains the largest gain on the standard benchmark too, including over the dense retriever. Against dense:
+- dense + SBFL: acc@1 +0.12 [+0.04, +0.20], MRR +0.11 [+0.03, +0.18], recall@8ktok +0.14 [+0.07, +0.21];
+- against BM25 + SBFL: acc@1 +0.08 and recall@8ktok +0.11 (significant), MRR +0.02 (not significant).
 
 **Over a dense retriever (100 traced tasks, 91 with a failing test).** CodeRankEmbed, the dense baseline of SweRank, is used as the text signal in place of BM25 (`dense` extra: CPU torch, units cut at 512 tokens, vectors cached in SQLite). Encoding the 131k distinct units of these tasks took 7 h on the CPU. Full report: `report-dense-traced.md`.
 
