@@ -15,7 +15,7 @@ from ..tracing.layers import layer_path
 from ..tracing.records import outcomes_path
 from ..tracing.runner import default_python, run_pytest
 from . import failing
-from .corpus import rank
+from .corpus import Corpus, rank
 from .failing import FailingTests, read_repro
 from .fusion import Sample, cross_validate
 from .history import ancestors, is_git_repository, unit_history
@@ -72,8 +72,8 @@ def _prepare_workspace(
         log = ws / STATE_DIR / "pytest.log"
         code = run_pytest(ws, out, interpreter, QUIET, log=log, layers=layers)
         status["pytest_exit"] = code
-        (ws / STATE_DIR / failing.REPRO_DB).unlink(missing_ok=True)  # a copy of the old index
         if out.exists():
+            (ws / STATE_DIR / failing.REPRO_DB).unlink(missing_ok=True)  # copies the old index
             report = build.ingest(ws, out)
             status.update(
                 traced=True,
@@ -86,6 +86,10 @@ def _prepare_workspace(
             if not keep_trace:  # ingested; the raw file can weigh more than the index
                 for path in (out, outcomes_path(out), *(layer_path(out, x) for x in layers)):
                     path.unlink(missing_ok=True)
+        elif (before := read_status(ws)).get("traced"):
+            # The run died (killed, out of memory): the index keeps the traces it
+            # had, and so does the status.
+            status = {**before, "retrace_exit": code}
     status["seconds"] = round(time.monotonic() - started, 1)
     _status_path(ws).write_text(json.dumps(status, indent=2))
     return status
@@ -211,18 +215,8 @@ def run(
                     "units": len(retriever.corpus),
                 }
                 rows.append(task_row)
-                repro = read_repro(ws)
-                if repro is not None and status.get("traced"):
-                    spectra = FailingTests(repro, store, retriever.corpus)
-                    copy = ws / STATE_DIR / failing.REPRO_DB  # the fix's tests, with layers
-                    layered = Store.open(ws, db=copy) if copy.exists() else store
-                    try:
-                        spectra.layers = LayerSpectra(
-                            layered, retriever.corpus, failing.failing_names(repro)
-                        )
-                    finally:
-                        if layered is not store:
-                            layered.close()
+                spectra = load_spectra(ws, store, retriever.corpus, status)
+                if spectra is not None:
                     task_row["reproduced"] = bool(spectra)
                     task_row["layers"] = list(spectra.layers.available())
                     if spectra:
@@ -299,6 +293,23 @@ def _reach(task_id: str, regime: str, retriever: Retriever, query: str, gold: se
         "pool": len(retriever.corpus) - len(top),
         "graphs": graphs,
     }
+
+
+def load_spectra(ws: Path, store: Store, corpus: Corpus, status: dict) -> FailingTests | None:
+    """The failing tests' spectra of a traced workspace, layers included when
+    traced (None without a reproduction)."""
+    repro = read_repro(ws)
+    if repro is None or not status.get("traced"):
+        return None
+    spectra = FailingTests(repro, store, corpus)
+    copy = ws / STATE_DIR / failing.REPRO_DB  # the fix's tests, with layers
+    layered = Store.open(ws, db=copy) if copy.exists() else store
+    try:
+        spectra.layers = LayerSpectra(layered, corpus, failing.failing_names(repro))
+    finally:
+        if layered is not store:
+            layered.close()
+    return spectra
 
 
 def _failing_rows(

@@ -94,3 +94,20 @@ def test_prepare_in_parallel(history: Path, tmp_path: Path):
     assert statuses[0]["traced"]
     ws = workdir / "proj" / tasks[0].base_commit[:12]
     assert (ws / ".code-behaved" / "trace.jsonl").exists()
+
+
+def test_a_retrace_that_dies_keeps_the_traces(history: Path, tmp_path: Path, monkeypatch):
+    """A killed run (out of memory) writes no trace: the workspace stays traced
+    as it was, and is traced again with its layers next time."""
+    from code_behaved.bench import run as bench
+
+    workdir = tmp_path / "work"
+    tasks, _ = mine(history, workdir)
+    [before] = prepare(tasks, workdir, python=sys.executable, echo=quiet)
+    monkeypatch.setattr(bench, "run_pytest", lambda *args, **kwargs: -9)
+    [after] = prepare(tasks, workdir, python=sys.executable, layers=("lines",), echo=quiet)
+    assert after["traced"] and after["traces"] == before["traces"]
+    assert after["retrace_exit"] == -9 and not after.get("layers")
+    monkeypatch.undo()
+    [again] = prepare(tasks, workdir, python=sys.executable, layers=("lines",), echo=quiet)
+    assert again["layers"] == ["lines"] and "retrace_exit" not in again
