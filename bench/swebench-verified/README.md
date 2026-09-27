@@ -134,6 +134,10 @@ Paired against dense, Δ mean [95% CI] (wins / ties / losses):
   - MRR: +0.11. recall@8ktok: +0.14.
   - dense + SBFL also beats BM25 + SBFL on recall@8ktok (+0.11, significant) and acc@1 (+0.08).
 - **Graphs become a free recall gain:** +0.07 recall@8ktok, 10 wins and no loss, with MRR unchanged (it had lost 0.05 uncalibrated). Over dense + SBFL, graphs add only +0.02 recall (not significant).
+- **Check on independent data: the mined apairo and sqlglot bugs** (`bench/{apairo,sqlglot}/report-dense{1,2}.md`). Over 24 cells, fused dense methods × 4 query forms × 2 repositories:
+  - Power 2 against power 1: MRR better in 15 (5 significant) and never significantly worse. recall@8ktok is even (11 better, 12 worse, 1 significant each way). So the calibration carries over, for precision.
+  - SBFL over dense is significant on MRR in all 4 mined settings (+0.16 to +0.21) at either power.
+  - Dense itself does not beat BM25 on commit-message queries. apairo MRR: 0.48 against 0.50 (title), 0.44 against 0.52 (masked). sqlglot MRR: 0.40 against 0.35 (title), 0.39 against 0.37 (masked). Its lead is on issue text, the kind of text it was trained on.
 
 ## Agent A/B on SWE-bench
 
