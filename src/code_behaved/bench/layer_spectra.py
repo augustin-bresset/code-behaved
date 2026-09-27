@@ -101,3 +101,14 @@ class LayerSpectra:
             unit = self.unit[element]
             by_unit[unit] = max(by_unit.get(unit, 0.0), score)
         return by_unit
+
+    def line_scores(self) -> dict[str, dict[int, float]]:
+        """Per unit, the score of each line the failing tests ran (file line numbers)."""
+        failing = [self.elements["lines"].get(t, set()) for t in self.failing_ids]
+        passing: Counter = Counter()
+        for t in self.passing_ids:
+            passing.update(self.elements["lines"].get(t, ()))
+        by_unit: dict[str, dict[int, float]] = defaultdict(dict)
+        for element, score in ochiai([f for f in failing if f], passing).items():
+            by_unit[self.unit[element]][element[2]] = score
+        return dict(by_unit)

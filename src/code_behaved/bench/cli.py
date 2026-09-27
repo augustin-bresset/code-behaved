@@ -177,6 +177,54 @@ def report_command(results: Path, output: Path | None, baseline: str) -> None:
     click.echo(text)
 
 
+@main.command("rerank")
+@click.argument("tasks", type=_FILE)
+@click.option("-o", "--output", type=_FILE, required=True, help="Results JSONL (resumed).")
+@click.option(
+    "-s",
+    "--stage",
+    "stages",
+    multiple=True,
+    required=True,
+    help="METHOD:K[:test][:context], e.g. dense:30 or dense+sbfl-lines:30:context.",
+)
+@click.option("--model", default="haiku", show_default=True)
+@click.option("-j", "--jobs", default=4, show_default=True, help="LLM calls at once.")
+@click.option("--dense-power", default=2.0, show_default=True)
+@click.option("--max-cost", type=float, help="Stop asking once this many USD are spent.")
+@click.option("--limit", type=int, help="At most this many tasks.")
+@_WORKDIR
+def rerank_command(
+    tasks: Path,
+    output: Path,
+    stages: tuple[str, ...],
+    model: str,
+    jobs: int,
+    dense_power: float,
+    max_cost: float | None,
+    limit: int | None,
+    workdir: Path,
+) -> None:
+    """A cascade: a first-stage ranking's top K, reordered by an LLM (claude -p)."""
+    from functools import partial
+
+    from . import rerank
+
+    chosen = read_tasks(tasks)
+    rows = rerank.rerank(
+        chosen[:limit] if limit else chosen,
+        workdir,
+        [rerank.Stage.parse(s) for s in stages],
+        output,
+        ask=partial(rerank.ask_claude, model=model),
+        jobs=jobs,
+        dense_power=dense_power,
+        max_cost=max_cost,
+        echo=click.echo,
+    )
+    click.echo(rerank.summary(rows))
+
+
 @main.command("agent")
 @click.argument("tasks", type=_FILE)
 @click.option("--python", required=True, help="Interpreter of the repository's tests.")
