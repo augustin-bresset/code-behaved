@@ -87,6 +87,30 @@ Frames of interpreters before 3.11 have no `co_qualname`, so they are matched to
 
 Paired against SBFL: BM25 + SBFL gains +0.23 MRR (66 wins / 17 losses), and with graphs +0.19 recall@8ktok (27 / 3). The failing execution remains the largest gain on the standard benchmark too.
 
+**Over a dense retriever (100 traced tasks, 91 with a failing test).** CodeRankEmbed, the dense baseline of SweRank, is used as the text signal in place of BM25 (`dense` extra: CPU torch, units cut at 512 tokens, vectors cached in SQLite). Encoding the 131k distinct units of these tasks took 7 h on the CPU. Full report: `report-dense-traced.md`.
+
+| query | method | acc@1 | acc@5 | MRR | recall@8ktok | file acc@1 | file acc@5 |
+|---|---|---|---|---|---|---|---|
+| issue | BM25 | 0.20 | 0.41 | 0.38 | 0.60 | 0.44 | 0.78 |
+| issue | dense | **0.27** | **0.51** | **0.47** | 0.72 | **0.60** | 0.83 |
+| issue | dense + fusion (all graphs) | 0.21 | 0.48 | 0.42 | **0.78** | 0.58 | **0.86** |
+| issue + test | BM25 + SBFL | 0.32 | **0.54** | **0.54** | 0.73 | **0.60** | 0.82 |
+| issue + test | dense | 0.27 | 0.48 | 0.44 | 0.70 | 0.58 | 0.82 |
+| issue + test | dense + SBFL | **0.34** | 0.48 | 0.52 | 0.82 | 0.59 | **0.85** |
+| issue + test | dense + SBFL + graphs | 0.29 | 0.49 | 0.50 | **0.86** | 0.57 | 0.84 |
+
+Paired against dense, Δ mean [95% CI] (wins / ties / losses):
+
+| query | method | MRR | recall@8ktok |
+|---|---|---|---|
+| issue | + fusion (all graphs) | −0.053 [−0.101, −0.006] | +0.059 [+0.018, +0.108] (9/90/1) |
+| issue + test | + SBFL | +0.077 [−0.009, +0.166] | +0.124 [+0.035, +0.219] (19/65/7) |
+| issue + test | + SBFL + graphs | +0.053 [−0.033, +0.146] | +0.160 [+0.071, +0.255] (22/62/7) |
+
+- **The dense retriever is the stronger text signal.** Against BM25: +0.09 MRR and +0.11 recall@8ktok (significant), file acc@1 0.60 against 0.44. It stays below SweRank's published CodeRankEmbed numbers. Their setting differs: Lite rather than Verified, functions only, and their own truncation.
+- **The failing execution still adds recall over a dense retriever:** +0.12 recall@8ktok with SBFL, +0.16 with SBFL and graphs. dense + SBFL + graphs has the best recall@8ktok of the whole benchmark, 0.86. Its MRR gain (+0.08) is no longer significant, whereas over BM25 SBFL gains +0.18.
+- **Graphs trade precision for recall over dense:** −0.05 MRR and +0.06 recall@8ktok, both significant. Over BM25 they cost no MRR. The fusion recipe is the one built for BM25, and normalised dense scores decay more slowly down the ranking. The 2nd, 10th and 100th units score 0.97, 0.80 and 0.57 of the top one, against 0.84, 0.60 and 0.37 for BM25 (medians over 10 tasks). So graph votes and SBFL reorder dense's top more easily. A fusion calibrated to the score shape remains to be tested.
+
 ## Agent A/B on SWE-bench
 
 ```bash
