@@ -200,6 +200,11 @@ That is as good as the whole failing execution. sqlglot's bugs rarely crash (3/4
 - The mined apairo bugs confirm it: MRR +0.12 with the masked query.
 - Calling contexts, return shapes and exceptions add nothing over the text.
 
+**A cascade (`code-behaved-bench rerank`).** Cheap retrieval keeps K candidates, and an LLM reorders them. On the same 99 tasks, Haiku reranking the top 30 of dense + the line spectrum ranks the bug first in 65% of tasks (MRR 0.86), for $0.03 a task.
+- The execution still matters in front of the LLM: with dense alone as the first stage, Haiku reaches 53%, because the code to change is among the candidates less often (70% against 85%).
+- Giving the LLM the execution as notes on the candidates adds nothing: the execution pays as a filter.
+- SWE-bench is public, and the model may have seen these fixes.
+
 ## Limitations (v0.1)
 
 - **Python only.** No MCP server yet.

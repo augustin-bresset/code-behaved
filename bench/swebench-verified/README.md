@@ -196,6 +196,57 @@ Means over each method's tasks: 99, or 98 with lines and 97 with arcs. A layer i
   - arcs match lines on MRR, but lose recall@8ktok, by up to 0.06, significantly in three of the five pairs.
 - **sqlglot**: to come.
 
+## Results: a cascade, the top K reordered by an LLM
+
+Cheap retrieval narrows the code to K candidates, then an LLM reorders them. Each stage sits at the cost it needs, as "The Embedder's Dilemma" (COLM 2026) recommends: embeddings for candidates, an LLM for reasoning over the shortlist.
+
+```bash
+code-behaved-bench rerank traced.jsonl -o rerank-haiku.jsonl --thinking 0 -j 4 --max-cost 13 \
+    -s dense:30 -s dense:30:test -s dense+sbfl-lines:30 \
+    -s dense+sbfl-lines:30:context -s dense+sbfl-lines:10:context
+```
+
+- **The LLM** is Claude Haiku 4.5, through `claude -p` without tools or thinking. It reads the issue and the K candidates' source (80 lines at most each), and returns every candidate in the order it would change them.
+- **`test`** adds the failing tests' names and the test patch.
+- **`context`** adds a note on each candidate: whether the failing tests run it, which of its lines they run and few passing tests do (marked `!`), whether it is on a traceback, and which other candidates it calls or is called by. That is the small subgraph the LLM reasons on.
+
+99 reproduced tasks, one answer per task and stage, 495 answers, $11.88 in all (`rerank-haiku.jsonl`, `report-rerank.md`).
+
+| first stage | K | LLM told | acc@1 | acc@5 | MRR | file acc@1 | gold in candidates | $ / task |
+|---|---|---|---|---|---|---|---|---|
+| dense | – | – | 0.26 | 0.46 | 0.44 | 0.58 | | |
+| dense + SBFL (lines) | – | – | 0.45 | 0.58 | 0.62 | 0.68 | | |
+| dense | 30 | issue | 0.48 | 0.60 | 0.70 | 0.75 | 0.70 | 0.024 |
+| dense | 30 | issue, tests | 0.53 | 0.62 | 0.73 | 0.79 | 0.70 | 0.026 |
+| dense + SBFL (lines) | 30 | issue, tests | 0.64 | 0.74 | 0.85 | 0.87 | 0.85 | 0.027 |
+| dense + SBFL (lines) | 30 | issue, tests, context | **0.65** | **0.75** | **0.86** | **0.88** | 0.85 | 0.029 |
+| dense + SBFL (lines) | 10 | issue, tests, context | 0.60 | 0.69 | 0.80 | 0.85 | 0.75 | 0.015 |
+
+"Gold in candidates" is the share of the gold units among the K candidates: the ceiling the first stage sets.
+
+Paired, Δ mean [95% CI] (wins/losses):
+
+| comparison | acc@1 | MRR |
+|---|---|---|
+| Haiku over its first stage: dense, K = 30 | **+0.22** [+0.13, +0.31] (24/2) | **+0.26** [+0.18, +0.34] (40/4) |
+| telling Haiku the failing tests (dense, K = 30) | **+0.04** [+0.01, +0.08] (4/0) | **+0.03** [+0.01, +0.06] (7/1) |
+| first stage with the line spectrum, same prompt | **+0.11** [+0.03, +0.19] (14/3) | **+0.12** [+0.04, +0.20] (24/10) |
+| context notes on the candidates | +0.01 [−0.03, +0.05] (3/2) | +0.01 [−0.02, +0.04] (6/4) |
+| K = 10 against K = 30 (with context) | **−0.05** [−0.09, −0.01] (0/5) | **−0.06** [−0.11, −0.02] (2/10) |
+
+- **The LLM stage is the largest gain of the benchmark.** Over the dense top 30, Haiku nearly doubles acc@1 (0.26 → 0.48) and raises MRR by 0.26, for $0.024 a task. That is a tenth of a Haiku agent run on the same tasks ($0.28).
+- **The cheap stage sets the ceiling, and the execution raises it.** With the same prompt, a first stage that adds the line spectrum gains 0.11 acc@1.
+  - The code to change is among the 30 candidates in 85% of cases, against 70%.
+  - When it is all there, Haiku ranks it first about as often either way: 0.80 with the line spectrum, against 0.81 with dense alone.
+  - So the gain is the ceiling, not a better reading. The execution works best as a filter in front of the LLM.
+- **The subgraph as context adds nothing measurable.** The notes on execution and call links leave acc@1 unchanged (+0.01). Haiku without thinking gets what it needs from the issue, the test patch and the code; a stronger model might use the notes.
+- **K is a cost lever with a price.** K = 10 halves the cost and loses 0.05 acc@1, because the ceiling drops from 0.85 to 0.75. With fewer distractors, Haiku ranks the gold first more often when it is there (0.86).
+- **Thinking is not measured yet.** Claude Code's default thinking budget tripled the cost of an answer ($0.08: 7k to 24k output tokens). On a 5-task pilot, it changed nothing with the line spectrum, and one task with dense alone (MRR 0.60 against 0.44), which is too few to tell. The campaign runs without it; with it, the whole set would cost about $40.
+- **Caveats.**
+  - SWE-bench Verified is public, so Haiku may have seen these fixes. That would inflate the LLM stages, not the first stages; running the cascade on the mined bugs would check it.
+  - There is one answer per task and stage, and answers vary from one call to the next.
+  - Only the tasks reproduced by a failing test are asked.
+
 ## Agent A/B on SWE-bench
 
 ```bash
