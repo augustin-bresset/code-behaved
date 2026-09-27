@@ -9,6 +9,7 @@ from pathlib import Path
 
 import click
 
+from . import levels as levels_module
 from . import query
 from . import render as render_module
 from .graph import behavioral, build
@@ -269,6 +270,52 @@ def _render_layers(layers: dict) -> None:
             f"order      {v['calls']} calls in sequence, {v['bytes'] / 1024:.0f} KiB; "
             f"{v['truncated']} tests truncated"
         )
+
+
+@main.command("levels")
+@_query_command
+@click.option("-k", "--kind", "kinds", multiple=True,
+              type=click.Choice(["cycle", "mixed", "pass-through", "hub"]),
+              help="Only these flags.")  # fmt: skip
+@click.option("-n", "--limit", default=15, show_default=True, help="Flags shown per kind.")
+def levels_command(store: Store, kinds: tuple[str, ...], limit: int):
+    """Levels of abstraction, where code and trace volume sit, and flags."""
+    found = levels_module.compute(store)
+    summary = levels_module.report(store, found)
+    rows = [r for r in levels_module.flag_rows(found) if not kinds or r["kind"] in kinds]
+    data = {**summary, "flags": rows}
+
+    def render() -> None:
+        histogram = ", ".join(f"{lv}: {n}" for lv, n in summary["histogram"].items())
+        click.echo(f"function levels  {histogram}")
+        modules = ", ".join(f"{lv}: {n}" for lv, n in summary["modules"].items())
+        click.echo(f"module levels    {modules}")
+        largest = summary["largest_cycle"]
+        if largest["functions"]:
+            click.echo(
+                f"largest cycle    {largest['functions']} functions of {largest['modules']} "
+                f"modules, level {largest['level']} "
+                f"({largest['functions'] / summary['functions']:.0%} of the functions)"
+            )
+        bands = summary["bands"]
+        totals = {k: sum(b[k] for b in bands.values()) for k in next(iter(bands.values()))}
+        shown = [k for k, total in totals.items() if total]
+        click.echo("band    " + "".join(f"{k:>11}" for k in shown))
+        for name, b in bands.items():
+            click.echo(f"{name:<7} " + "".join(f"{b[k] / totals[k]:>11.0%}" for k in shown))
+        if summary["hot"]:
+            click.echo("most called")
+            for h in summary["hot"][:5]:
+                click.echo(f"  {h['calls']:>9}  level {h['level']:<2} {h['node']}")
+        by_kind: dict[str, list[dict]] = {}
+        for r in rows:
+            by_kind.setdefault(r["kind"], []).append(r)
+        for kind, found_rows in by_kind.items():
+            click.secho(f"{kind} ({len(found_rows)})", fg="yellow")
+            for r in found_rows[:limit]:
+                click.echo(f"  {r['node']} [level {r['level']}]: {r['detail']}")
+
+    return data, render
 
 
 @main.command("suspects")
