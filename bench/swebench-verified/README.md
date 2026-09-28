@@ -246,11 +246,37 @@ Paired, Δ mean [95% CI] (wins/losses):
 - **K is a cost lever with a price.** K = 10 halves the cost and loses 0.05 acc@1, because the ceiling drops from 0.85 to 0.75. With fewer distractors, Haiku ranks the gold first more often when it is there (0.86).
 - **Thinking is not measured yet.** Claude Code's default thinking budget tripled the cost of an answer ($0.08: 7k to 24k output tokens). On a 5-task pilot, it changed nothing with the line spectrum, and one task with dense alone (MRR 0.60 against 0.44), which is too few to tell. The campaign runs without it; with it, the whole set would cost about $40.
 - **Caveats.**
-  - SWE-bench Verified is public, so Haiku may have seen these fixes. That would inflate the LLM stages, not the first stages; running the cascade on the mined bugs would check it.
+  - SWE-bench Verified is public, so Haiku may have seen these fixes. The check below, on bugs it cannot have seen, gives the same picture.
   - There is one answer per task and stage, and answers vary from one call to the next.
   - Only the tasks reproduced by a failing test are asked.
 
-## Agent A/B on SWE-bench
+**Check on bugs Haiku cannot have seen.** Every mined fix of apairo (May to September 2026) and sqlglot (August and September 2026) is later than Haiku 4.5's release in October 2025. The same five stages ran on their reproduced tasks, asked with the masked commit message. A stage told of the tests reads the fix commit's diff of its test files, never the fix itself (`bench/{apairo,sqlglot}/rerank-haiku.jsonl`, `report-rerank.md`; 390 answers, $9.92).
+
+| MRR | SWE-bench (99) | apairo (38) | sqlglot (40) |
+|---|---|---|---|
+| dense | 0.44 | 0.38 | 0.27 |
+| dense + SBFL (lines), no LLM | 0.62 | 0.70 | 0.48 |
+| dense → Haiku @30 | 0.70 | 0.73 | 0.43 |
+| dense → Haiku @30, told the tests | 0.73 | 0.75 | 0.47 |
+| dense + SBFL (lines) → Haiku @30 | 0.85 | **0.92** | **0.67** |
+| the same, with context notes | **0.86** | 0.87 | 0.66 |
+| the same, K = 10 | 0.80 | 0.84 | 0.61 |
+
+apairo's tasks change 4.7 gold units on average, so its acc@1 stays low (0.18 at best) and MRR is the measure there. On sqlglot, acc@1 goes from 0.12 (dense) to 0.40 (dense + SBFL (lines) → Haiku @30).
+
+Paired, MRR Δ mean [95% CI]:
+
+| comparison | SWE-bench | apairo | sqlglot |
+|---|---|---|---|
+| Haiku over the dense top 30 | **+0.26** [+0.18, +0.34] | **+0.35** [+0.22, +0.49] | **+0.16** [+0.06, +0.27] |
+| a first stage with the failing execution, same prompt | **+0.12** [+0.04, +0.20] | **+0.17** [+0.06, +0.29] | **+0.20** [+0.08, +0.33] |
+| Haiku over dense + SBFL (lines) | **+0.23** [+0.16, +0.31] | **+0.21** [+0.10, +0.33] | **+0.18** [+0.07, +0.30] |
+| context notes | +0.01 [−0.02, +0.04] | **−0.05** [−0.11, −0.01] | −0.01 [−0.04, +0.02] |
+| telling the tests (dense top 30) | **+0.03** [+0.01, +0.06] | +0.02 [−0.03, +0.08] | +0.04 [−0.02, +0.11] |
+
+- **The picture holds without memorisation.** Haiku's reading gains everywhere, over either first stage. The failing execution in the first stage gains everywhere too, most on sqlglot, where the 30 candidates hold 62% of the gold units against 40% with dense alone.
+- **Notes on the candidates never help,** and on apairo they cost 0.05 MRR.
+- **The tests in the prompt add little.** The failing execution helps as a filter, much more than the tests do as text.
 
 ```bash
 code-behaved-bench agent-swebench bench/swebench-verified/traced-100.jsonl -n 40 --reps 1 \

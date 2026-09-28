@@ -203,7 +203,7 @@ That is as good as the whole failing execution. sqlglot's bugs rarely crash (3/4
 **A cascade (`code-behaved-bench rerank`).** Cheap retrieval keeps K candidates, and an LLM reorders them. On the same 99 tasks, Haiku reranking the top 30 of dense + the line spectrum ranks the bug first in 65% of tasks (MRR 0.86), for $0.03 a task.
 - The execution still matters in front of the LLM: with dense alone as the first stage, Haiku reaches 53%, because the code to change is among the candidates less often (70% against 85%).
 - Giving the LLM the execution as notes on the candidates adds nothing: the execution pays as a filter.
-- SWE-bench is public, and the model may have seen these fixes.
+- SWE-bench is public, and the model may have seen these fixes. The mined bugs of apairo and sqlglot date from 2026, after Haiku 4.5's release, and they show the same picture. The failing execution in the first stage raises Haiku's MRR by 0.17 on apairo (to 0.92) and 0.20 on sqlglot (to 0.67).
 
 ## Limitations (v0.1)
 
