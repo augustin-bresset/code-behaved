@@ -34,6 +34,7 @@ from .corpus import CorpusView, Unit, rank
 from .failing import FailingTests
 from .history import ancestors, is_git_repository, unit_history
 from .metrics import bootstrap, evaluate
+from .mine import changed_files, git, is_test_path
 from .retrieval import Retriever
 from .run import _by_workspace, load_spectra, read_status
 from .tasks import Task
@@ -101,10 +102,9 @@ def prompt(
     parts = [f"<issue>\n{task.issue or task.query('masked')}\n</issue>"]
     if tests:
         parts.append("<failing_tests>\n" + "\n".join(tests) + "\n</failing_tests>")
-        if task.test_patch:
-            patch = task.test_patch[:MAX_TEST_PATCH]
-            cut = "\n... (cut)" if len(task.test_patch) > MAX_TEST_PATCH else ""
-            parts.append(f"<test_patch>\n{patch}{cut}\n</test_patch>")
+        if whole := test_patch(task):
+            cut = "\n... (cut)" if len(whole) > MAX_TEST_PATCH else ""
+            parts.append(f"<test_patch>\n{whole[:MAX_TEST_PATCH]}{cut}\n</test_patch>")
     if marks:
         parts.append(
             "In a candidate's source, `!` marks a line the failing tests run and few "
@@ -129,6 +129,22 @@ def prompt(
         "likely to need a change."
     )
     return "\n\n".join(parts)
+
+
+def test_patch(task: Task) -> str:
+    """The patch adding the failing tests: SWE-bench's, or for a mined task
+    the fix commit's diff of its test files."""
+    if task.test_patch or task.issue:
+        return task.test_patch
+    repo = Path(task.repo_path)
+    paths = {
+        path
+        for c in changed_files(repo, task.base_commit, task.fix_commit)
+        if (path := c.new_path or c.old_path) and is_test_path(path)
+    }
+    if not paths:
+        return ""
+    return git(repo, "diff", task.base_commit, task.fix_commit, "--", *sorted(paths))
 
 
 def context_notes(

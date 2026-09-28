@@ -61,6 +61,7 @@ def test_rerank_asks_each_stage_once(history: Path, tmp_path: Path):
 
     with_context, plain = prompts
     assert "<failing_tests>" in with_context and "TestSpaces::test_total_spaces" in with_context
+    assert "<test_patch>" in with_context and "+class TestSpaces" in with_context  # the fix's
     assert "note: the failing tests run it" in with_context
     assert any(line[6:7] == "!" for line in with_context.splitlines())  # a marked line
     assert "<failing_tests>" not in plain and "note:" not in plain
