@@ -197,7 +197,7 @@ That is as good as the whole failing execution. sqlglot's bugs rarely crash (3/4
 
 **Finer spectra, from the trace layers.** A function can score by its most suspicious line or branch rather than by whether the failing test ran it. This is the largest gain measured since the failing execution itself.
 - On the 99 reproduced SWE-bench tasks, dense + the line spectrum ranks the bug first in 46% of tasks, against 38% with the function spectrum. MRR goes from 0.54 to 0.63; both gains are significant.
-- The mined apairo bugs confirm it: MRR +0.12 with the masked query.
+- The mined bugs confirm it without text: lines beat functions on apairo and sqlglot. Over dense, apairo gains too (MRR +0.12 with the masked query), but sqlglot does not.
 - Calling contexts, return shapes and exceptions add nothing over the text.
 
 **A cascade (`code-behaved-bench rerank`).** Cheap retrieval keeps K candidates, and an LLM reorders them. On the same 99 tasks, Haiku reranking the top 30 of dense + the line spectrum ranks the bug first in 65% of tasks (MRR 0.86), for $0.03 a task.

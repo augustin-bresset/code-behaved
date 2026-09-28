@@ -194,7 +194,10 @@ Means over each method's tasks: 99, or 98 with lines and 97 with arcs. A layer i
   - lines against functions, without text: MRR +0.11 [+0.01, +0.23];
   - dense + lines against dense + functions, masked query: acc@1 +0.11 [+0.03, +0.21], MRR +0.12 [+0.05, +0.21]; title query: MRR +0.09 [+0.01, +0.18];
   - arcs match lines on MRR, but lose recall@8ktok, by up to 0.06, significantly in three of the five pairs.
-- **sqlglot**: to come.
+- **sqlglot** (40 reproduced tasks, `bench/sqlglot/report-layers.md`). Its suites were traced with lines only: with every layer, five at a time, they ran out of memory.
+  - Without text, lines and arcs beat functions again: lines acc@1 +0.13 [+0.03, +0.25]; arcs acc@1 +0.15 [+0.05, +0.28], MRR +0.16 [+0.02, +0.31].
+  - Over dense they add nothing: acc@1 +0.00 [−0.10, +0.10] and MRR −0.01 to +0.01 with either query. With BM25 the gain is positive but not significant.
+- **So the finer spectrum always sharpens the execution alone.** Over a dense retriever it pays on SWE-bench and apairo, and not on sqlglot. Why is not measured; sqlglot's bugs rarely crash (3 of 40) and produce wrong output instead.
 
 ## Results: a cascade, the top K reordered by an LLM
 
