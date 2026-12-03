@@ -66,3 +66,47 @@ def suspects(result: dict) -> str:
             why.append("matches the description")
         lines.append(f"{i:>3}. {s['id']}  {s['file']}:{s['line']}  [{'; '.join(why)}]")
     return "\n".join(lines)
+
+
+def outline(result: dict) -> str:
+    lines: list[str] = []
+    stale = result.get("stale", [])
+    if result.get("indexed_at") is None:
+        lines.append(
+            "warning: the index has no build time, so stale files cannot be detected; "
+            "run `code-behaved index`"
+        )
+    if stale:
+        names = ", ".join(stale[:3]) + (f" and {len(stale) - 3} more" if len(stale) > 3 else "")
+        lines.append(
+            f"warning: {names} changed after the index was built; "
+            "line numbers may be wrong, run `code-behaved index`"
+        )
+
+    def items(entries: list[dict], indent: str, in_class: bool = False) -> None:
+        for e in entries:
+            name = e["name"] + (e.get("signature") or "")
+            label = f"class {name}" if e["kind"] == "class" else name
+            if e["kind"] == "def" and not in_class:
+                label = f"def {name}"
+            doc = f"  — {e['doc']}" if e.get("doc") else ""
+            lines.append(f"{indent}{label}  L{e['line_start']}-{e['line_end']}{doc}")
+            items(e.get("children", []), indent + "  ", in_class=True)
+
+    for section in result["sections"]:
+        if section["kind"] == "directories":
+            for d in section["directories"]:
+                lines.append(
+                    f"{d['path']}/  {d['files']} files  {d['classes']} classes  "
+                    f"{d['functions']} functions  {d['lines']} lines"
+                )
+        elif section["kind"] == "files":
+            for f in section["files"]:
+                lines.append(
+                    f"{f['path']}  {f['lines']} lines  {f['classes']} classes  "
+                    f"{f['functions']} functions"
+                )
+        else:
+            lines.append(f"{section['file']}  ({section['lines']} lines)")
+            items(section["items"], "  ")
+    return "\n".join(lines)

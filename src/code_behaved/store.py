@@ -18,6 +18,7 @@ opened (about a second): 51 MB became 19 MB on a sympy instance, 67 MB became
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -28,6 +29,7 @@ DB_NAME = "graph.db"
 SCHEMA_VERSION = 2
 
 _TABLES = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS symbols(id INTEGER PRIMARY KEY, node TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS strings(id INTEGER PRIMARY KEY, text TEXT UNIQUE NOT NULL);
 
@@ -242,6 +244,9 @@ class Store:
     def replace_static(self, nodes: Iterable[Node], edges: Iterable[Edge]) -> None:
         nodes, edges = list(nodes), list(edges)
         with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('indexed_at', ?)", (str(time.time()),)
+            )
             self.conn.execute("DELETE FROM node_rows")
             self.conn.execute("DELETE FROM edge_rows")
             sym = self.symbol_ids(
@@ -382,6 +387,12 @@ class Store:
 
     def node(self, node_id: str) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+
+    def indexed_at(self) -> float | None:
+        """When the static index was last built; None for an index made before
+        the time was recorded."""
+        row = self.conn.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
+        return float(row["value"]) if row else None
 
     def has_traces(self) -> bool:
         return self.conn.execute("SELECT 1 FROM traces LIMIT 1").fetchone() is not None

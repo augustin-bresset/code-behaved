@@ -28,6 +28,11 @@ code-behaved trace -l all         # also record the trace layers (see below)
 code-behaved stats
 code-behaved levels               # levels of abstraction, and flags
 
+code-behaved outline              # map of the code: directories
+code-behaved outline pkg/models   # the files of a directory
+code-behaved outline pkg/models/loader.py --signatures   # classes and functions of a file
+code-behaved outline --grep load --grep save             # only matching names
+
 code-behaved callers Loader.load -d 2
 code-behaved callees run_pipeline --dynamic
 code-behaved path test_run_double double
@@ -35,6 +40,8 @@ code-behaved related normalize -k 10
 code-behaved tests dispatch
 code-behaved callers area --json     # every query has --json
 ```
+
+`outline` is the map to read before opening a file, so that you read 40 lines of a 1,000-line file instead of the whole file. It has three levels. With no path, one line per directory holding indexed files (files, classes, functions and methods, source lines). With a directory, one line per file under it. With a file, its classes with their methods, then its module-level functions, each with its line range and the first line of its docstring (read from the file with `ast`, 80 characters at most); nested functions are not listed. Several paths can be mixed. `--grep WORD` (repeatable, case-insensitive, on the qualified name) keeps only matching classes, methods and functions under their file and class headers, over the whole index when no path is given. Test code is left out unless `--tests` is given. `--signatures` shows each signature. If a listed file changed after the index was written (judged by the build time the index records), a warning says to run `code-behaved index`, since line numbers would be off.
 
 Symbols can be given as a full id (`pkg.mod:Class.method`), as a `mod:qualname` or `Class.method` suffix, or as a bare name. Ambiguous names list their candidates.
 
@@ -207,7 +214,7 @@ That is as good as the whole failing execution. sqlglot's bugs rarely crash (3/4
 
 ## Limitations (v0.1)
 
-- **Python only.** No MCP server yet.
+- **Python only.** An MCP server (`code-behaved mcp`, needs the `mcp` extra) serves `suspects`, `callers`, `callees` and `tests_for`; the other commands are CLI only.
 - **Coverage is honest, not complete.** A missing dynamic edge means the tests never took that path, not that it's dead code.
 - **Threads, asyncio tasks and subprocesses.** Calls are attributed to the nearest project frame of the thread that ran them. Code in subprocesses, including pytest-xdist workers, isn't traced.
 - **The static pass doesn't infer types.** Receivers other than `self`, `cls` or `Cls(...)` fall back to name matching.

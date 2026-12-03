@@ -6,10 +6,15 @@ them as JSON unchanged.
 
 from __future__ import annotations
 
+import ast
 import heapq
+import os
 import sqlite3
+from collections import defaultdict
+from pathlib import Path
 
 from .graph.layers import read_lines
+from .levels import is_test_code
 from .schema import Resolution, resolution_of
 from .store import Store
 
@@ -304,3 +309,197 @@ def layer_stats(store: Store) -> dict:
     if rows:
         out["order"] = {"rows": rows, "bytes": size, "calls": total, "truncated": truncated}
     return out
+
+
+# -------------------------------------------------------------------- outline
+
+DOC_WIDTH = 80
+
+
+def _first_doc_line(node: ast.AST) -> str:
+    doc = ast.get_docstring(node)  # type: ignore[arg-type]
+    if not doc:
+        return ""
+    line = doc.strip().splitlines()[0].strip()
+    return line if len(line) <= DOC_WIDTH else line[: DOC_WIDTH - 1] + "…"
+
+
+def _docstrings(path: Path) -> dict[int, str]:
+    """First docstring line of every class and function in a file, keyed by
+    the line the index records for it (the first decorator, if any)."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError, ValueError):
+        return {}
+    docs: dict[int, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            doc = _first_doc_line(node)
+            if doc:
+                first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+                docs[first] = doc
+    return docs
+
+
+def _outline_files(store: Store, include_tests: bool) -> dict[str, dict]:
+    """file -> {"lines", "nodes"} for every indexed module, nested functions
+    and runtime-only nodes left out, test code only on request."""
+    files: dict[str, dict] = {}
+    rows = store.conn.execute(
+        """SELECT id, type, name, qualname, file, parent, line_start, line_end, signature
+           FROM nodes WHERE file IS NOT NULL AND NOT dynamic_only ORDER BY file, line_start"""
+    ).fetchall()
+    for r in rows:
+        if not include_tests and (r["type"] == "test" or is_test_code(r["file"])):
+            continue
+        entry = files.setdefault(r["file"], {"lines": 0, "nodes": []})
+        if r["type"] == "module":
+            entry["lines"] = r["line_end"]
+        elif "<locals>" not in r["qualname"]:
+            entry["nodes"].append(r)
+    return files
+
+
+def _relative(store: Store, given: str) -> str:
+    path = Path(given)
+    if path.is_absolute():
+        try:
+            path = path.resolve().relative_to(store.repo)
+        except ValueError:
+            raise SymbolNotFound(f"{given!r} is outside the repository {store.repo}") from None
+    rel = os.path.normpath(path).replace(os.sep, "/")
+    return "" if rel == "." else rel
+
+
+def _counts(entry: dict) -> tuple[int, int]:
+    classes = sum(1 for n in entry["nodes"] if n["type"] == "class")
+    functions = sum(1 for n in entry["nodes"] if n["type"] != "class")
+    return classes, functions
+
+
+def _file_row(file: str, entry: dict) -> dict:
+    classes, functions = _counts(entry)
+    return {"path": file, "lines": entry["lines"], "classes": classes, "functions": functions}
+
+
+def _file_detail(
+    store: Store, file: str, entry: dict, greps: list[str], signatures: bool
+) -> dict | None:
+    nodes = entry["nodes"]
+    if greps:
+        nodes = [n for n in nodes if any(g in n["qualname"].lower() for g in greps)]
+        if not nodes:
+            return None
+    docs = _docstrings(store.repo / file)
+    keep = {n["id"] for n in nodes}
+    by_id = {n["id"]: n for n in entry["nodes"]}
+    if greps:  # keep the classes holding a match as headers
+        for n in nodes:
+            parent = n["parent"]
+            while parent in by_id and parent not in keep:
+                keep.add(parent)
+                parent = by_id[parent]["parent"]
+    children: dict[str, list[dict]] = defaultdict(list)
+    for n in entry["nodes"]:
+        if n["id"] in keep:
+            item = {
+                "name": n["name"],
+                "kind": "class" if n["type"] == "class" else "def",
+                "type": n["type"],
+                "line_start": n["line_start"],
+                "line_end": n["line_end"],
+                "doc": docs.get(n["line_start"], ""),
+            }
+            if signatures and n["signature"]:
+                item["signature"] = n["signature"]
+            if n["type"] == "class":
+                item["children"] = children[n["id"]]
+            children[n["parent"]].append(item)
+    module = next((n["parent"] for n in entry["nodes"]), None)
+    return {"file": file, "lines": entry["lines"], "items": children.get(module, [])}
+
+
+def _stale(store: Store, files: list[str]) -> list[str]:
+    """Files modified after the static index was built (their line numbers
+    may be wrong). Empty when the index has no recorded build time; the
+    caller reports that separately."""
+    built = store.indexed_at()
+    if built is None:
+        return []
+    stale = []
+    for file in files:
+        try:
+            if (store.repo / file).stat().st_mtime > built:
+                stale.append(file)
+        except OSError:
+            stale.append(file)
+    return stale
+
+
+def outline(
+    store: Store,
+    paths: tuple[str, ...] = (),
+    greps: tuple[str, ...] = (),
+    include_tests: bool = False,
+    signatures: bool = False,
+) -> dict:
+    """A map of the code: directories, files of a directory, or the classes
+    and functions of a file, with line ranges and first docstring lines."""
+    files = _outline_files(store, include_tests)
+    words = [g.lower() for g in greps]
+    sections: list[dict] = []
+    listed: list[str] = []
+    seen: set[str] = set()
+
+    def detail(chosen: list[str]) -> None:
+        for file in chosen:
+            if file in seen:
+                continue
+            seen.add(file)
+            item = _file_detail(store, file, files[file], words, signatures)
+            if item:
+                sections.append({"kind": "file", **item})
+                listed.append(file)
+
+    if not paths:
+        if words:
+            detail(sorted(files))
+        else:
+            dirs: dict[str, dict] = {}
+            for file, entry in files.items():
+                d = dirs.setdefault(
+                    os.path.dirname(file) or ".",
+                    {
+                        "path": os.path.dirname(file) or ".",
+                        "files": 0,
+                        "classes": 0,
+                        "functions": 0,
+                        "lines": 0,
+                    },
+                )
+                classes, functions = _counts(entry)
+                d["files"] += 1
+                d["classes"] += classes
+                d["functions"] += functions
+                d["lines"] += entry["lines"]
+            sections.append({"kind": "directories", "directories": [dirs[k] for k in sorted(dirs)]})
+            listed = list(files)
+    for given in paths:
+        rel = _relative(store, given)
+        if rel in files:
+            under = [rel]
+        else:
+            under = sorted(f for f in files if not rel or f.startswith(rel + "/"))
+            if not under:
+                raise SymbolNotFound(f"no indexed file or directory matches {given!r}")
+        if rel in files or words:
+            detail(under)
+        else:
+            rows = [_file_row(f, files[f]) for f in under]
+            sections.append({"kind": "files", "path": rel or ".", "files": rows})
+            listed += under
+    return {
+        "sections": sections,
+        "stale": _stale(store, sorted(set(listed))),
+        "indexed_at": store.indexed_at(),
+    }

@@ -185,6 +185,27 @@ def related(store: Store, symbol: str, k: int, include_tests: bool):
 
 
 @main.command()
+@click.argument("paths", nargs=-1)
+@click.option("--grep", "greps", multiple=True, help="Only names containing WORD (repeatable).")
+@click.option("--tests", "include_tests", is_flag=True, help="Include test code.")
+@click.option("--signatures", is_flag=True, help="Show signatures.")
+@_query_command
+def outline(
+    store: Store,
+    paths: tuple[str, ...],
+    greps: tuple[str, ...],
+    include_tests: bool,
+    signatures: bool,
+):
+    """Map of the code: directories, the files of a directory, or a file's classes and functions.
+
+    PATH is relative to the repository root, or absolute inside it.
+    """
+    result = query.outline(store, paths, greps, include_tests, signatures)
+    return result, lambda: click.echo(render_module.outline(result))
+
+
+@main.command()
 @click.argument("symbol")
 @_query_command
 def tests(store: Store, symbol: str):
